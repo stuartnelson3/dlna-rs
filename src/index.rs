@@ -71,6 +71,9 @@ pub struct Container {
     pub parent_id: Option<ObjectId>,
     pub title: String,
     pub child_count: usize,
+    /// The artist of an album. `None` for every other container, and for
+    /// an album whose tags do not agree on one.
+    pub artist: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -171,6 +174,7 @@ impl Index {
                 parent_id: node.parent_id.clone(),
                 title: node.title.clone(),
                 child_count: children.len(),
+                artist: None,
             }),
             NodeKind::Item {
                 path,

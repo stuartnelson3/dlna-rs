@@ -34,11 +34,12 @@ fn render_one(entry: &Entry, base_url: &str) -> String {
                 .as_ref()
                 .map_or_else(|| "-1".to_string(), ToString::to_string);
             format!(
-                r#"<container id="{id}" parentID="{parent}" restricted="1" childCount="{count}"><dc:title>{title}</dc:title><upnp:class>object.container.storageFolder</upnp:class></container>"#,
+                r#"<container id="{id}" parentID="{parent}" restricted="1" childCount="{count}"><dc:title>{title}</dc:title>{artist}<upnp:class>object.container.storageFolder</upnp:class></container>"#,
                 id = escape(c.id.to_string()),
                 parent = escape(parent),
                 count = c.child_count,
                 title = escape(&c.title),
+                artist = artist_fields(c.artist.as_deref()),
             )
         }
         Entry::Item(i) => format!(
@@ -96,6 +97,18 @@ fn format_duration(total_millis: u64) -> String {
     format!("{hours}:{minutes:02}:{seconds:02}.{millis:03}")
 }
 
+/// The artist of a track or an album, or nothing if it is not known.
+///
+/// Both dc:creator and upnp:artist, deliberately: real DLNA clients
+/// disagree on which one they read for the artist, so emitting both
+/// costs nothing and works with more of them.
+fn artist_fields(artist: Option<&str>) -> String {
+    artist.map_or_else(String::new, |artist| {
+        let escaped = escape(artist);
+        format!("<dc:creator>{escaped}</dc:creator><upnp:artist>{escaped}</upnp:artist>")
+    })
+}
+
 /// The real-tag elements a track's `MetadataProvider` may or may not
 /// have filled in (see `core::metadata_provider`). Each is left out
 /// entirely when its source field is `None`/`false` — an absent tag
@@ -103,15 +116,7 @@ fn format_duration(total_millis: u64) -> String {
 fn extra_item_fields(item: &Item, base_url: &str) -> String {
     let mut fields = String::new();
 
-    // Both dc:creator and upnp:artist, deliberately: real DLNA clients
-    // disagree on which one they read for the artist, so emitting both
-    // costs nothing and works with more of them.
-    if let Some(artist) = &item.artist {
-        let escaped = escape(artist);
-        fields.push_str(&format!(
-            "<dc:creator>{escaped}</dc:creator><upnp:artist>{escaped}</upnp:artist>"
-        ));
-    }
+    fields.push_str(&artist_fields(item.artist.as_deref()));
     if let Some(album) = &item.album {
         fields.push_str(&format!("<upnp:album>{}</upnp:album>", escape(album)));
     }
@@ -167,6 +172,23 @@ mod tests {
         assert!(xml.contains("<dc:title>Music</dc:title>"));
         assert!(xml.contains("<upnp:class>object.container.storageFolder</upnp:class>"));
         assert!(xml.contains(r#"childCount="0""#));
+        assert!(!xml.contains("artist"), "an absent artist has no element");
+    }
+
+    #[test]
+    fn an_album_says_who_made_it() {
+        let album = crate::index::Container {
+            id: crate::index::ObjectId::new("1"),
+            parent_id: Some(crate::index::ObjectId::root()),
+            title: "Album".to_string(),
+            child_count: 2,
+            artist: Some("Simon & Garfunkel".to_string()),
+        };
+        let xml = render(&[Entry::Container(album)], "http://192.168.1.5:8200");
+        assert_well_formed(&xml);
+        assert!(xml.contains(
+            "<dc:creator>Simon &amp; Garfunkel</dc:creator><upnp:artist>Simon &amp; Garfunkel</upnp:artist><upnp:class>"
+        ));
     }
 
     #[test]
@@ -229,6 +251,7 @@ mod tests {
             parent_id: Some(crate::index::ObjectId::root()),
             title: "Art Blakey & The Jazz Messengers".to_string(),
             child_count: 2,
+            artist: None,
         };
         let xml = render(&[Entry::Container(container)], "http://192.168.1.5:8200");
         assert_well_formed(&xml);

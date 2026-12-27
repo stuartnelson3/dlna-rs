@@ -361,6 +361,13 @@ bitrate in kbps, the DLNA spec's `res@bitrate` wants bytes/sec) happens
 once, in `metadata::tags`, so nothing past that point - `Item`,
 `TrackTags`, the cache, `core::didl` - ever sees `lofty`'s own unit.
 
+An album container also carries its artist, as `dc:creator` and
+`upnp:artist`, so that a client can tell two albums called "Greatest
+Hits" apart. It is the title of the artist the album has in the Artists
+view, and only if that artist comes from tags. An album that is grouped
+by its folder has none, because a folder such as "Compilations" is not an
+artist. The class stays `storageFolder`, because real clients depend on it.
+
 See [`PLAN.md`](PLAN.md) for what's next and why the phases are ordered the
 way they are.
 

@@ -647,6 +647,7 @@ mod tests {
                 parent_id: None,
                 title: String::new(),
                 child_count: 0,
+                artist: None,
             }))
         }
     }

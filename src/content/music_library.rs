@@ -108,7 +108,7 @@ impl MusicLibraryView {
         let by_artist_key = Self::group_albums_by_artist_key(&resolved);
         let mut artists = self.build_artist_containers(&resolved, by_artist_key);
         Self::apply_dual_role_exclusion(&mut artists);
-        let album_facts = Self::build_album_facts_map(&resolved);
+        let album_facts = Self::build_album_facts_map(&resolved, &artists);
 
         Snapshot {
             items,
@@ -256,6 +256,7 @@ impl MusicLibraryView {
                         parent_id: None,
                         title: display_title,
                         child_count: album_ids_for_artist.len(),
+                        artist: None,
                     }
                 }
             };
@@ -296,6 +297,7 @@ impl MusicLibraryView {
     /// build a `Container` with the right display title and `parent_id`.
     fn build_album_facts_map(
         resolved: &HashMap<ObjectId, Resolved>,
+        artists: &HashMap<ObjectId, ArtistEntry>,
     ) -> HashMap<ObjectId, AlbumFacts> {
         resolved
             .iter()
@@ -305,11 +307,17 @@ impl MusicLibraryView {
                     Some(ArtistKey::Tag(normalized)) => synthetic_artist_id(normalized),
                     None => ObjectId::root(),
                 };
+                let artist_name = match &r.artist_key {
+                    Some(ArtistKey::Tag(_)) => artists.get(&artist_id),
+                    Some(ArtistKey::Folder(_)) | None => None,
+                }
+                .map(|artist| artist.container.title.clone());
                 (
                     album_id.clone(),
                     AlbumFacts {
                         display_title: r.display_title.clone(),
                         artist_id,
+                        artist_name,
                     },
                 )
             })
@@ -384,7 +392,7 @@ impl MusicLibraryView {
     /// display title from `album_facts` (falling back to the real
     /// folder name when no tag applies - `album_facts` only has an
     /// entry once `snapshot()` successfully resolved that album), and
-    /// sets `child_count` to this album's actual track count. Used by
+    /// sets its artist and its actual track count. Used by
     /// every call site that lists an album, so none of them can ever
     /// disagree about its title.
     fn album_container(&self, snapshot: &Snapshot, id: &ObjectId) -> Option<Container> {
@@ -393,6 +401,7 @@ impl MusicLibraryView {
         };
         if let Some(facts) = snapshot.album_facts.get(id) {
             container.title = facts.display_title.clone();
+            container.artist = facts.artist_name.clone();
         }
         container.child_count = self
             .tracks_of_album(snapshot, id)
@@ -500,6 +509,10 @@ struct Resolved {
 struct AlbumFacts {
     display_title: String,
     artist_id: ObjectId,
+    /// The artist to send with the album, written as in the Artists view.
+    /// `None` if it comes from a folder: a folder such as "Compilations"
+    /// can group albums, but it is not an artist.
+    artist_name: Option<String>,
 }
 
 /// One resolved artist, real or tag-derived, with the final (dual-role
@@ -556,6 +569,7 @@ impl ContentSource for MusicLibraryView {
                 parent_id: None,
                 title: String::new(),
                 child_count: self.top_level().len(),
+                artist: None,
             }));
         }
         // Computed once and shared below - `entry()` sits on the same
@@ -835,6 +849,7 @@ mod tests {
             parent_id: None,
             title: title.to_string(),
             child_count: 0,
+            artist: None,
         }
     }
 
@@ -958,6 +973,59 @@ mod tests {
                 ..Default::default()
             },
         );
+    }
+
+    /// The artist of each album in every view that lists albums, and in
+    /// the metadata of the album itself.
+    #[test]
+    fn an_album_has_the_artist_of_its_tags_and_never_the_name_of_a_folder() {
+        let mut builder = IndexBuilder::new();
+        let shelf = builder.add_container(&ObjectId::root(), "Shelf".to_string());
+        for (album, artists) in [
+            ("Hits", ["Queen", "queen"]),
+            ("Mixed", ["Somebody", "Somebody Else"]),
+        ] {
+            let folder = builder.add_container(&shelf, album.to_string());
+            for (number, artist) in artists.iter().enumerate() {
+                let path = format!("/m/Shelf/{album}/{number}.mp3");
+                tagged_item(&mut builder, &folder, "t", &path, Some(artist), Some(album));
+            }
+        }
+        let index = SharedIndex::new(builder.build());
+        let expected = [("Hits", Some("Queen")), ("Mixed", None)];
+        let recent = Mode::RecentlyAddedAlbums {
+            count: 10,
+            max_age_days: 0,
+        };
+        for mode in [Mode::Albums, recent] {
+            let view = MusicLibraryView::new(index.clone(), mode);
+            let mut albums = view.children(&ObjectId::root()).unwrap();
+            albums.sort_by_key(|album| titles(std::slice::from_ref(album))[0].to_string());
+            for (entry, (title, artist)) in albums.iter().zip(expected) {
+                let Entry::Container(album) = entry else {
+                    panic!("not an album: {entry:?}");
+                };
+                assert_eq!(album.title, title);
+                assert_eq!(album.artist.as_deref(), artist, "{title}");
+                assert_eq!(view.entry(&album.id).as_ref(), Some(entry));
+            }
+            assert_eq!(albums.len(), 2);
+        }
+
+        let view = MusicLibraryView::new(index, Mode::Artists);
+        for artist in view.children(&ObjectId::root()).unwrap() {
+            let Entry::Container(container) = &artist else {
+                panic!("not an artist: {artist:?}");
+            };
+            assert_eq!(container.artist, None, "an artist is not an album");
+            for album in view.children(&container.id).unwrap() {
+                let Entry::Container(album) = album else {
+                    panic!("not an album: {album:?}");
+                };
+                let expected = expected.iter().find(|(title, _)| *title == album.title);
+                assert_eq!(album.artist.as_deref(), expected.unwrap().1);
+            }
+        }
     }
 
     #[test]

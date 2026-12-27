@@ -66,6 +66,7 @@ impl CompositeContentSource {
                     parent_id: Some(ObjectId::root()),
                     title: mount.title.to_string(),
                     child_count,
+                    artist: None,
                 })
             })
             .collect()
@@ -100,6 +101,7 @@ impl ContentSource for CompositeContentSource {
                 parent_id: None,
                 title: String::new(),
                 child_count: self.mounts.len(),
+                artist: None,
             }));
         }
         let (mount, local_id) = self.mount_and_local_id(id)?;
