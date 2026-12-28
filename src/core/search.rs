@@ -132,9 +132,12 @@ impl Values {
 }
 
 /// Makes upper and lower case the same, and also the two ways to write a
-/// letter with an accent.
+/// letter with an accent. `to_lowercase` writes a Greek sigma as `ς` at the
+/// end of a word and as `σ` elsewhere. Here they are the same, because a
+/// client can search for a part of a word.
 fn fold(text: &str) -> String {
-    text.nfc().collect::<String>().to_lowercase()
+    let lower = text.nfc().collect::<String>().to_lowercase();
+    lower.replace('ς', "σ")
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -409,6 +412,17 @@ mod tests {
         ] {
             let criteria = format!("dc:title contains \"{value}\"");
             assert!(matches(&criteria, &song), "{criteria}");
+        }
+    }
+
+    /// `to_lowercase` writes the Greek sigma in another way at the end of a
+    /// word, and a part of a word can end anywhere.
+    #[test]
+    fn a_part_of_a_greek_word_in_capitals_is_found() {
+        let song = song("ΟΔΥΣΣΕΑΣ", None, None);
+        for part in ["ΟΔΥΣ", "οδυς", "οδυσ", "ΣΕΑΣ", "ΣΕΑσ"] {
+            let criteria = format!("dc:title contains \"{part}\"");
+            assert!(matches(&criteria, &song), "{part}");
         }
     }
 
