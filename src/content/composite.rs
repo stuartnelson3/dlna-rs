@@ -112,6 +112,10 @@ impl ContentSource for CompositeContentSource {
         Some(rewrap(mount.prefix, mount.source.entry(&local_id)?))
     }
 
+    fn is_ready(&self) -> bool {
+        self.mounts.iter().all(|mount| mount.source.is_ready())
+    }
+
     /// The library of one mount only. Every mount shows the same songs, so
     /// the others would add each song again under another id.
     fn library(&self) -> Option<Vec<Entry>> {

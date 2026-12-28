@@ -545,6 +545,10 @@ struct Snapshot {
 }
 
 impl ContentSource for MusicLibraryView {
+    fn is_ready(&self) -> bool {
+        self.index.is_scanned()
+    }
+
     fn children(&self, id: &ObjectId) -> Option<Vec<Entry>> {
         if *id == ObjectId::root() {
             return Some(self.top_level());

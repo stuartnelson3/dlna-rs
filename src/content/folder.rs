@@ -31,6 +31,10 @@ impl ContentSource for FolderMirror {
         self.index.entry(id)
     }
 
+    fn is_ready(&self) -> bool {
+        self.index.is_scanned()
+    }
+
     /// Every folder and every file below the root.
     fn library(&self) -> Option<Vec<Entry>> {
         let mut found = Vec::new();

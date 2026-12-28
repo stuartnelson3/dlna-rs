@@ -9,7 +9,7 @@ use dlna_rs::content::composite::CompositeContentSource;
 use dlna_rs::core::http::HttpServer;
 use dlna_rs::core::net;
 use dlna_rs::core::ssdp::Ssdp;
-use dlna_rs::index::{IndexBuilder, SharedIndex};
+use dlna_rs::index::SharedIndex;
 use dlna_rs::metadata::tags::TagMetadata;
 use dlna_rs::rescan;
 use dlna_rs::transform::passthrough::PassthroughSource;
@@ -174,7 +174,7 @@ async fn main() -> ExitCode {
     // the library moments later. `shared_index` stays with main() so the
     // rescan task can keep replacing it after `content_source` has moved
     // into HttpServer.
-    let shared_index = SharedIndex::new(IndexBuilder::new().build());
+    let shared_index = SharedIndex::before_first_scan();
     let content_source = CompositeContentSource::from_config(&config.library, shared_index.clone());
 
     let media_roots: Vec<PathBuf> = config.media.roots();

@@ -19,6 +19,13 @@ pub trait ContentSource: Send + Sync {
     fn children(&self, id: &ObjectId) -> Option<Vec<Entry>>;
     fn entry(&self, id: &ObjectId) -> Option<Entry>;
 
+    /// Whether `None` from `entry()` means that there is no such thing. A
+    /// source that is still empty after a start gives `false`, so that a
+    /// client with an old URL knows that it can try again.
+    fn is_ready(&self) -> bool {
+        true
+    }
+
     /// Everything that a `Search` can find, each thing once, in any order.
     /// `entry()` must give the same entry for each id in it. `None` means
     /// that this source cannot be searched.

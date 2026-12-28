@@ -25,7 +25,7 @@ use futures_core::Stream;
 use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt, Full, StreamBody};
 use hyper::body::{Frame, Incoming};
-use hyper::header::{CONTENT_LENGTH, RANGE};
+use hyper::header::{CONTENT_LENGTH, RANGE, RETRY_AFTER};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{HeaderMap, Method, Request, Response, StatusCode};
@@ -263,8 +263,9 @@ impl HttpServer {
         method: &Method,
         headers: &HeaderMap,
     ) -> Response<RespBody> {
-        let Some(resolved) = self.resolve_item_path(id, "serve").await else {
-            return not_found();
+        let resolved = match self.resolve_item_path(id, "serve").await {
+            Ok(resolved) => resolved,
+            Err(refusal) => return refusal.into_response(),
         };
 
         let file_size = match tokio::fs::metadata(&resolved).await {
@@ -308,8 +309,9 @@ impl HttpServer {
     /// simpler handler is the deliberate trade for that (see
     /// `core::art_source`'s doc comment).
     async fn handle_art(&self, id: &ObjectId) -> Response<RespBody> {
-        let Some(resolved) = self.resolve_item_path(id, "serve its art").await else {
-            return not_found();
+        let resolved = match self.resolve_item_path(id, "serve its art").await {
+            Ok(resolved) => resolved,
+            Err(refusal) => return refusal.into_response(),
         };
 
         let Some(art) = self.art_source.art(&resolved).await else {
@@ -325,23 +327,31 @@ impl HttpServer {
     }
 
     /// Resolves `id` to a real, verified-within-roots file path, or
-    /// `None` (already logged) if it isn't a real item or its path
+    /// `NotFound` (already logged) if it isn't a real item or its path
     /// resolves outside the configured media roots - the shared
     /// preamble `handle_item`/`handle_art` both need before doing
     /// anything specific to serving the file or its art. `purpose`
     /// names what the caller is about to do, for the warning log line.
-    async fn resolve_item_path(&self, id: &ObjectId, purpose: &str) -> Option<PathBuf> {
+    async fn resolve_item_path(&self, id: &ObjectId, purpose: &str) -> Result<PathBuf, Refusal> {
+        // Ask this first. The scan can end between the two questions, and an
+        // extra "not ready" does no harm.
+        let is_ready = self.content_source.is_ready();
         let Some(Entry::Item(item)) = self.content_source.entry(id) else {
-            return None;
+            return Err(if is_ready {
+                Refusal::NotFound
+            } else {
+                log::debug!("item {id} is not known before the first scan ends");
+                Refusal::NotReady
+            });
         };
         match self.verify_within_roots(&item.path).await {
-            Ok(resolved) => Some(resolved),
+            Ok(resolved) => Ok(resolved),
             Err(_) => {
                 log::warn!(
                     "item {id} path {} resolved outside the configured media roots; refusing to {purpose}",
                     item.path.display()
                 );
-                None
+                Err(Refusal::NotFound)
             }
         }
     }
@@ -480,6 +490,26 @@ fn response(status: StatusCode, body: String) -> Response<RespBody> {
         .header("Content-Type", "text/xml; charset=\"utf-8\"")
         .body(full_body(Bytes::from(body)))
         .expect("static header name/value are always valid")
+}
+
+/// Why there is no file for an ID.
+enum Refusal {
+    NotFound,
+    /// The first scan did not end, so nobody knows.
+    NotReady,
+}
+
+impl Refusal {
+    fn into_response(self) -> Response<RespBody> {
+        match self {
+            Refusal::NotFound => not_found(),
+            Refusal::NotReady => Response::builder()
+                .status(StatusCode::SERVICE_UNAVAILABLE)
+                .header(RETRY_AFTER, "2")
+                .body(full_body(Bytes::new()))
+                .expect("static header name/value are always valid"),
+        }
+    }
 }
 
 fn not_found() -> Response<RespBody> {

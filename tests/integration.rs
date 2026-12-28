@@ -816,3 +816,38 @@ fn xml_escape(s: &str) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;")
 }
+
+/// A client can hold the URL of a song from before a restart. Until the first
+/// scan ends, the server does not know whether the song still exists.
+#[tokio::test]
+async fn before_the_first_scan_a_song_is_not_ready_and_not_missing() {
+    let dir = tempfile::tempdir().unwrap();
+    let index = SharedIndex::before_first_scan();
+    let library = LibraryConfig::default();
+    let http = HttpServer::bind(
+        Ipv4Addr::LOCALHOST,
+        0,
+        "test".to_string(),
+        Uuid::new_v4(),
+        CompositeContentSource::from_config(&library, index.clone()),
+        PassthroughSource,
+        dlna_rs::metadata::tags::TagMetadata::new(vec![dir.path().to_path_buf()]),
+        vec![dir.path().to_path_buf()],
+    )
+    .await
+    .unwrap();
+    let base = format!("http://{}", http.local_addr().unwrap());
+    let server = tokio::spawn(http.serve());
+
+    for path in ["/item/albums$42", "/art/albums$42"] {
+        let response = reqwest::get(format!("{base}{path}")).await.unwrap();
+        assert_eq!(response.status(), 503, "{path}");
+        assert_eq!(response.headers()["retry-after"], "2");
+    }
+    index.replace(IndexBuilder::new().build());
+    for path in ["/item/albums$42", "/art/albums$42"] {
+        let response = reqwest::get(format!("{base}{path}")).await.unwrap();
+        assert_eq!(response.status(), 404, "{path}");
+    }
+    server.abort();
+}

@@ -135,7 +135,11 @@ legitimate external need (the `ssdp_parse` fuzz target) going through
 
 `main.rs` reads the config, finds the IPv4 address of the configured
 interface, and binds SSDP and HTTP with an empty index. Clients can find the
-server at once, and the first scan fills the library a moment later.
+server at once, and the first scan fills the library later. That takes
+minutes for a large library without a tag cache. Until the scan ends, the
+views are empty, and a song or a cover gets 503 with `Retry-After`, and not
+404. So a client that holds a URL from before the restart knows that it can
+try again. With `on_startup = false`, this lasts until the first scan.
 
 `uuid = "auto"` makes a new UUID at each start, so a client sees a new
 server after each restart. Set a fixed UUID to prevent that.

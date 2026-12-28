@@ -15,6 +15,8 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, RwLock};
 use std::time::SystemTime;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -429,11 +431,33 @@ fn fnv1a_64(bytes: &[u8]) -> u64 {
 /// same underlying Index `FolderMirror` reads from" — this is that shared
 /// resource, not something private to `FolderMirror`.
 #[derive(Clone)]
-pub struct SharedIndex(std::sync::Arc<std::sync::RwLock<Index>>);
+pub struct SharedIndex(Arc<Shared>);
+
+struct Shared {
+    index: RwLock<Index>,
+    is_scanned: AtomicBool,
+}
 
 impl SharedIndex {
     pub fn new(index: Index) -> SharedIndex {
-        SharedIndex(std::sync::Arc::new(std::sync::RwLock::new(index)))
+        SharedIndex(Arc::new(Shared {
+            index: RwLock::new(index),
+            is_scanned: AtomicBool::new(true),
+        }))
+    }
+
+    /// An empty index that waits for the first scan.
+    pub fn before_first_scan() -> SharedIndex {
+        SharedIndex(Arc::new(Shared {
+            index: RwLock::new(IndexBuilder::new().build()),
+            is_scanned: AtomicBool::new(false),
+        }))
+    }
+
+    /// Whether an ID that is not in the index names nothing. Before the first
+    /// scan, nobody knows.
+    pub fn is_scanned(&self) -> bool {
+        self.0.is_scanned.load(Ordering::Acquire)
     }
 
     /// Replaces the whole index. A full rebuild-and-swap, not an
@@ -441,19 +465,25 @@ impl SharedIndex {
     /// scan," so there's no diffing logic to get subtly wrong. An unmoved
     /// file keeps its ID across the swap; see [`IndexBuilder`].
     pub fn replace(&self, index: Index) {
-        *self.0.write().expect("index lock poisoned") = index;
+        *self.0.index.write().expect("index lock poisoned") = index;
+        self.0.is_scanned.store(true, Ordering::Release);
     }
 
     pub fn children(&self, id: &ObjectId) -> Option<Vec<Entry>> {
-        self.0.read().expect("index lock poisoned").children(id)
+        self.0
+            .index
+            .read()
+            .expect("index lock poisoned")
+            .children(id)
     }
 
     pub fn entry(&self, id: &ObjectId) -> Option<Entry> {
-        self.0.read().expect("index lock poisoned").entry(id)
+        self.0.index.read().expect("index lock poisoned").entry(id)
     }
 
     pub fn is_media_root(&self, id: &ObjectId) -> bool {
         self.0
+            .index
             .read()
             .expect("index lock poisoned")
             .is_media_root(id)

@@ -100,6 +100,9 @@ To rescan now, run `systemctl reload dlna-rs`, or send the process
 `SIGHUP`. A rescan does not read the config again. After a config change,
 restart the service.
 
+After a start, the library is empty until the first scan ends. For a large
+library, the tag cache makes this much shorter from the second start on.
+
 ## Docs
 
 - [`docs/DESIGN.md`](docs/DESIGN.md): how it works now.
