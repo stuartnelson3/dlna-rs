@@ -89,8 +89,7 @@ impl MetadataProvider for TagMetadata {
         let title = tag
             .as_ref()
             .and_then(Accessor::title)
-            .map(|t| t.trim().to_string())
-            .filter(|t| !t.is_empty())
+            .and_then(|t| trimmed(&t))
             .unwrap_or(filename.title);
         let track_number = tag
             .as_ref()
@@ -103,19 +102,19 @@ impl MetadataProvider for TagMetadata {
             artist: tag
                 .as_ref()
                 .and_then(Accessor::artist)
-                .map(|s| s.into_owned()),
+                .and_then(|s| trimmed(&s)),
             album_artist: tag
                 .as_ref()
                 .and_then(|t| t.get_string(ItemKey::AlbumArtist))
-                .map(str::to_string),
+                .and_then(trimmed),
             album: tag
                 .as_ref()
                 .and_then(Accessor::album)
-                .map(|s| s.into_owned()),
+                .and_then(|s| trimmed(&s)),
             genre: tag
                 .as_ref()
                 .and_then(Accessor::genre)
-                .map(|s| s.into_owned()),
+                .and_then(|s| trimmed(&s)),
             has_art,
             duration_millis,
             bitrate,
@@ -124,6 +123,13 @@ impl MetadataProvider for TagMetadata {
             channels,
         }
     }
+}
+
+/// A tag without the spaces around it. A blank tag says nothing, so it is
+/// the same as no tag.
+fn trimmed(value: &str) -> Option<String> {
+    let value = value.trim();
+    (!value.is_empty()).then(|| value.to_string())
 }
 
 impl ArtSource for TagMetadata {
@@ -273,6 +279,22 @@ mod tests {
         let metadata = tags_for(&dir).metadata(&path);
         assert_eq!(metadata.artist.as_deref(), Some("SEED Ensemble; Xana"));
         assert_eq!(metadata.album_artist.as_deref(), Some("SEED Ensemble"));
+    }
+
+    #[test]
+    fn spaces_around_a_tag_are_removed_and_a_blank_one_is_missing() {
+        for (raw, expected) in [(" Low Tide ", Some("Low Tide")), ("  ", None)] {
+            let (dir, path) = fixture_with(|tag| {
+                tag.set_artist(raw.to_string());
+                tag.set_album(raw.to_string());
+                tag.set_genre(raw.to_string());
+                tag.insert_text(ItemKey::AlbumArtist, raw.to_string());
+            });
+            let m = tags_for(&dir).metadata(&path);
+            for value in [m.artist, m.album, m.genre, m.album_artist] {
+                assert_eq!(value.as_deref(), expected);
+            }
+        }
     }
 
     #[test]

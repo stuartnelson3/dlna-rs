@@ -38,8 +38,9 @@ const TABLE: TableDefinition<&str, &str> = TableDefinition::new("tags");
 
 /// Bumped whenever a new field is added, so entries written by an older
 /// build (which lack it) are re-read instead of served with the field
-/// silently empty.
-const CACHE_SCHEMA: u32 = 2;
+/// silently empty. Also bumped when a field gets another value for the same
+/// file: 3 removes the spaces around a tag.
+const CACHE_SCHEMA: u32 = 3;
 
 #[derive(Serialize, Deserialize)]
 struct CachedTags {
