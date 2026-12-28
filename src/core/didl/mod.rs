@@ -26,6 +26,14 @@ pub fn render(entries: &[Entry], base_url: &str) -> String {
     format!("<DIDL-Lite {DIDL_NAMESPACES}>{body}</DIDL-Lite>")
 }
 
+/// Also what a search for a class compares with, see `core::search`.
+pub fn class(entry: &Entry) -> &'static str {
+    match entry {
+        Entry::Container(_) => "object.container.storageFolder",
+        Entry::Item(_) => "object.item.audioItem.musicTrack",
+    }
+}
+
 fn render_one(entry: &Entry, base_url: &str) -> String {
     match entry {
         Entry::Container(c) => {
@@ -34,7 +42,8 @@ fn render_one(entry: &Entry, base_url: &str) -> String {
                 .as_ref()
                 .map_or_else(|| "-1".to_string(), ToString::to_string);
             format!(
-                r#"<container id="{id}" parentID="{parent}" restricted="1" childCount="{count}"><dc:title>{title}</dc:title>{artist}<upnp:class>object.container.storageFolder</upnp:class></container>"#,
+                r#"<container id="{id}" parentID="{parent}" restricted="1" childCount="{count}"><dc:title>{title}</dc:title>{artist}<upnp:class>{class}</upnp:class></container>"#,
+                class = class(entry),
                 id = escape(c.id.to_string()),
                 parent = escape(parent),
                 count = c.child_count,
@@ -43,10 +52,11 @@ fn render_one(entry: &Entry, base_url: &str) -> String {
             )
         }
         Entry::Item(i) => format!(
-            r#"<item id="{id}" parentID="{parent}" restricted="1"><dc:title>{title}</dc:title>{extras}<upnp:class>object.item.audioItem.musicTrack</upnp:class><res protocolInfo="{protocol_info}" size="{size}"{res_attrs}>{url}</res></item>"#,
+            r#"<item id="{id}" parentID="{parent}" restricted="1"><dc:title>{title}</dc:title>{extras}<upnp:class>{class}</upnp:class><res protocolInfo="{protocol_info}" size="{size}"{res_attrs}>{url}</res></item>"#,
             id = escape(i.id.to_string()),
             parent = escape(i.parent_id.to_string()),
             title = escape(&i.title),
+            class = class(entry),
             extras = extra_item_fields(i, base_url),
             protocol_info = format::protocol_info(&i.path),
             size = i.size,

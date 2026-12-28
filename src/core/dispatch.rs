@@ -7,7 +7,7 @@
 
 use crate::core::content_source::ContentSource;
 use crate::core::device::ServiceType;
-use crate::core::{didl, soap};
+use crate::core::{didl, search, soap};
 use crate::index::{Entry, ObjectId};
 
 const CONTENT_DIRECTORY_URN: &str = "urn:schemas-upnp-org:service:ContentDirectory:1";
@@ -21,6 +21,8 @@ pub enum DispatchError {
     InvalidAction,
     InvalidArgs,
     NoSuchObject,
+    UnsupportedCriteria,
+    CannotProcess,
 }
 
 impl DispatchError {
@@ -29,6 +31,8 @@ impl DispatchError {
             DispatchError::InvalidAction => 401,
             DispatchError::InvalidArgs => 402,
             DispatchError::NoSuchObject => 701,
+            DispatchError::UnsupportedCriteria => 708,
+            DispatchError::CannotProcess => 720,
         }
     }
 
@@ -37,6 +41,8 @@ impl DispatchError {
             DispatchError::InvalidAction => "Invalid Action",
             DispatchError::InvalidArgs => "Invalid Args",
             DispatchError::NoSuchObject => "No Such Object",
+            DispatchError::UnsupportedCriteria => "Unsupported or Invalid Search Criteria",
+            DispatchError::CannotProcess => "Cannot Process the Request",
         }
     }
 
@@ -67,11 +73,15 @@ fn content_directory_action(
 ) -> Result<String, DispatchError> {
     match action.name.as_str() {
         "Browse" => browse(action, source, base_url),
-        "GetSearchCapabilities" => Ok(soap::build_response(
-            CONTENT_DIRECTORY_URN,
-            "GetSearchCapabilities",
-            &[("SearchCaps", String::new())],
-        )),
+        "Search" => search(action, source, base_url),
+        "GetSearchCapabilities" => {
+            let capabilities = source.library().map_or("", |_| search::CAPABILITIES);
+            Ok(soap::build_response(
+                CONTENT_DIRECTORY_URN,
+                "GetSearchCapabilities",
+                &[("SearchCaps", capabilities.to_string())],
+            ))
+        }
         "GetSortCapabilities" => Ok(soap::build_response(
             CONTENT_DIRECTORY_URN,
             "GetSortCapabilities",
@@ -82,7 +92,7 @@ fn content_directory_action(
             "GetSystemUpdateID",
             &[("Id", "1".to_string())],
         )),
-        // Search, CreateObject, etc.: real, spec-known actions this
+        // CreateObject, etc.: real, spec-known actions this
         // server doesn't implement. A proper fault, not silence or a
         // 404 - see docs/PLAN.md Phase 5 / the spec's non-goals.
         _ => Err(DispatchError::InvalidAction),
@@ -114,22 +124,60 @@ fn browse(
         _ => return Err(DispatchError::InvalidArgs),
     };
 
-    let number_returned = entries.len();
-    let result = didl::render(&entries, base_url);
-
-    Ok(soap::build_response(
-        CONTENT_DIRECTORY_URN,
+    Ok(entries_response(
         "Browse",
-        &[
-            ("Result", result),
-            ("NumberReturned", number_returned.to_string()),
-            ("TotalMatches", total_matches.to_string()),
-            ("UpdateID", "1".to_string()),
-        ],
+        &entries,
+        total_matches,
+        base_url,
     ))
 }
 
-/// `StartingIndex`/`RequestedCount` slicing for `BrowseDirectChildren`.
+/// Only the whole library can be searched, which is the container `"0"`.
+/// A view derives its contents again for each container that it opens, so a
+/// search below any other one could take a minute.
+fn search(
+    action: &soap::SoapAction,
+    source: &dyn ContentSource,
+    base_url: &str,
+) -> Result<String, DispatchError> {
+    let container = ObjectId::new(arg(action, "ContainerID")?);
+    let criteria = search::parse(arg(action, "SearchCriteria")?)
+        .map_err(|search::Unsupported| DispatchError::UnsupportedCriteria)?;
+    if container != ObjectId::root() {
+        return Err(DispatchError::CannotProcess);
+    }
+    let library = source.library().ok_or(DispatchError::InvalidAction)?;
+    let found = criteria.select(library);
+    let total_matches = found.len();
+    let entries = paginate(found, action);
+    Ok(entries_response(
+        "Search",
+        &entries,
+        total_matches,
+        base_url,
+    ))
+}
+
+fn entries_response(
+    action: &str,
+    entries: &[Entry],
+    total_matches: usize,
+    base_url: &str,
+) -> String {
+    soap::build_response(
+        CONTENT_DIRECTORY_URN,
+        action,
+        &[
+            ("Result", didl::render(entries, base_url)),
+            ("NumberReturned", entries.len().to_string()),
+            ("TotalMatches", total_matches.to_string()),
+            ("UpdateID", "1".to_string()),
+        ],
+    )
+}
+
+/// `StartingIndex`/`RequestedCount` slicing for `BrowseDirectChildren` and
+/// `Search`.
 /// `RequestedCount = 0` means "no limit," per the UPnP spec. Sorting
 /// (`SortCriteria`) isn't implemented — `GetSortCapabilities` correctly
 /// advertises no capabilities, so a compliant client won't rely on it.
@@ -419,7 +467,7 @@ mod tests {
     #[test]
     fn unimplemented_action_is_invalid_action_fault() {
         let source = fixture_source();
-        let action = action("Search", &[]);
+        let action = action("CreateObject", &[]);
         let err = handle(
             ServiceType::ContentDirectory,
             &action,
@@ -431,8 +479,18 @@ mod tests {
     }
 
     #[test]
-    fn get_search_capabilities_advertises_none() {
-        let source = fixture_source();
+    fn a_source_that_cannot_be_searched_says_so() {
+        struct NoSearch;
+        impl ContentSource for NoSearch {
+            fn children(&self, _: &ObjectId) -> Option<Vec<Entry>> {
+                None
+            }
+            fn entry(&self, _: &ObjectId) -> Option<Entry> {
+                None
+            }
+        }
+        let source = NoSearch;
+        assert_eq!(search_for(&source, "0", "*").unwrap_err().code(), 401);
         let action = action("GetSearchCapabilities", &[]);
         let response = handle(
             ServiceType::ContentDirectory,
@@ -442,6 +500,56 @@ mod tests {
         )
         .unwrap();
         assert!(response.contains("<SearchCaps></SearchCaps>"));
+    }
+
+    fn search_for(
+        source: &dyn ContentSource,
+        container: &str,
+        criteria: &str,
+    ) -> Result<String, DispatchError> {
+        let action = action(
+            "Search",
+            &[
+                ("ContainerID", container),
+                ("SearchCriteria", criteria),
+                ("StartingIndex", "0"),
+                ("RequestedCount", "1"),
+            ],
+        );
+        handle(ServiceType::ContentDirectory, &action, source, "http://h:1")
+    }
+
+    #[test]
+    fn a_search_gives_a_page_of_what_matches() {
+        let source = fixture_source();
+        let response = search_for(&source, "0", r#"dc:title contains ".MP3""#).unwrap();
+        assert!(response.contains("<u:SearchResponse"));
+        assert!(response.contains("01.mp3") && !response.contains("02.mp3"));
+        assert!(response.contains("<NumberReturned>1</NumberReturned>"));
+        assert!(response.contains("<TotalMatches>2</TotalMatches>"));
+
+        let nothing = search_for(&source, "0", r#"dc:title = "x""#).unwrap();
+        assert!(nothing.contains("<TotalMatches>0</TotalMatches>"));
+
+        let capabilities = action("GetSearchCapabilities", &[]);
+        let service = ServiceType::ContentDirectory;
+        let response = handle(service, &capabilities, &source, "http://h:1").unwrap();
+        assert!(response.contains("<SearchCaps>dc:title,upnp:artist,"));
+    }
+
+    #[test]
+    fn a_search_that_we_cannot_do_is_a_fault() {
+        let source = fixture_source();
+        let code = |container: &str, criteria: &str| {
+            let result = search_for(&source, container, criteria);
+            result.unwrap_err().code()
+        };
+        assert_eq!(code("0", "dc:date exists true"), 708);
+        assert_eq!(code("1", "*"), 720);
+        let incomplete = action("Search", &[("ContainerID", "0")]);
+        let service = ServiceType::ContentDirectory;
+        let err = handle(service, &incomplete, &source, "http://h:1").unwrap_err();
+        assert_eq!(err.code(), 402);
     }
 
     #[test]

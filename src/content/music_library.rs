@@ -613,6 +613,23 @@ impl ContentSource for MusicLibraryView {
         }
         self.index.entry(id)
     }
+
+    /// Only the views with every song. Artists is not one of them: it
+    /// leaves out an album without an artist.
+    fn library(&self) -> Option<Vec<Entry>> {
+        match &self.mode {
+            Mode::Albums => {
+                let snapshot = self.snapshot();
+                let mut found = self.top_level_within(&snapshot);
+                found.extend(snapshot.items.into_iter().map(Entry::Item));
+                Some(found)
+            }
+            Mode::AllSongs => Some(self.top_level()),
+            Mode::Artists | Mode::RecentlyAddedSongs { .. } | Mode::RecentlyAddedAlbums { .. } => {
+                None
+            }
+        }
+    }
 }
 
 /// Overwrites `parent_id` to this view's own root - see `top_level`'s
@@ -831,6 +848,29 @@ mod tests {
             SystemTime::UNIX_EPOCH,
         );
         SharedIndex::new(builder.build())
+    }
+
+    #[test]
+    fn the_library_has_each_album_and_each_song_once() {
+        let songs = ["01 - First.mp3", "02 - Second.mp3", "Track.mp3"];
+        for (mode, albums) in [
+            (Mode::Albums, &["Album", "Loose"][..]),
+            (Mode::AllSongs, &[]),
+        ] {
+            let view = MusicLibraryView::new(fixture(), mode);
+            let library = view.library().unwrap();
+            let mut found = titles(&library);
+            found.sort_unstable();
+            let mut expected = [&songs[..], albums].concat();
+            expected.sort_unstable();
+            assert_eq!(found, expected);
+            // A client can open what it found.
+            for entry in library {
+                assert_eq!(view.entry(entry.id()), Some(entry));
+            }
+        }
+        let artists = MusicLibraryView::new(fixture(), Mode::Artists);
+        assert_eq!(artists.library(), None);
     }
 
     fn titles(entries: &[Entry]) -> Vec<&str> {

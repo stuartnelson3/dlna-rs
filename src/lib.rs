@@ -19,6 +19,7 @@ pub mod transform;
 pub mod fuzz_support {
     pub use crate::core::http::range::parse as parse_range;
     pub use crate::core::http::router::{parse_art_path, parse_item_path};
+    pub use crate::core::search::parse as parse_search_criteria;
     pub use crate::core::soap::parse_action as parse_soap_action;
     pub use crate::core::ssdp::message::parse_search_request;
 }

@@ -104,6 +104,15 @@ LAN attacker can actually hit.
    real Browse round-trip through a live mount returned real content
    (`docs/PLAN.md` Phase 8 has the full verification log).
 
+   **The search criteria are a small language from the LAN**
+   (`src/core/search.rs`, `parse`): the text has at most 2 KB and at most 8
+   brackets inside each other, which bounds the work and the recursion.
+   Everything outside the supported part gets UPnP fault 708, never a
+   guess. A search reads the library once, like a Browse of all songs, and
+   only the whole library can be searched (fault 720 otherwise): a search
+   below one container would read the library again for each album in it.
+   Fuzzed with `fuzz/fuzz_targets/search_criteria.rs`.
+
 ## Process-level hardening
 
 - Never requires root. `server.port` above 1024 is enforced at config-load

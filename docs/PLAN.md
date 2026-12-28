@@ -1241,9 +1241,27 @@ against an independent real tool. Met, verified above.
 
 ---
 
+## After v0.4.1: `Search`
+
+- [x] The `Search` action, because a real client (`dlna-ctl`) needs it. To
+      find one song without it, a client must open each album, about 50 s
+      for 1,000 albums.
+- [x] `core::search` reads the criteria: `dc:title`, `upnp:artist`,
+      `upnp:album` and `upnp:class`, with `contains`, `=`, `derivedfrom`
+      (class only), `exists`, `and`, `or`, brackets and `*`. Upper and lower
+      case are the same.
+- [x] `ContentSource::library()` gives everything that can be found, each
+      thing once. It has a default, so another implementation still builds.
+      The composite uses one mount only (Albums, else Folders, else All
+      Songs), because the same song has another id in each mount.
+- [x] A class is compared with the class that `Browse` sends. An album is an
+      `object.container.storageFolder` there, so a search for
+      `object.container.album` finds nothing.
+
 ## After MVP
 
 Not phased yet — pick these up only as real need shows up, per the
 project's non-goals: client-specific quirk handling, real "Various
 Artists" compilation bucketing, inotify-based instant
-rescan.
+rescan, and a faster `Browse`. Every request groups the whole library
+again, about 45 ms for 11,000 songs.

@@ -28,6 +28,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "search_criteria"
+path = "fuzz_targets/search_criteria.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "range_parse"
 path = "fuzz_targets/range_parse.rs"
 test = false

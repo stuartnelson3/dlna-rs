@@ -16,6 +16,7 @@ pub(crate) mod dispatch;
 pub mod http;
 pub(crate) mod metadata_provider;
 pub mod net;
+pub(crate) mod search;
 pub(crate) mod soap;
 pub mod ssdp;
 #[cfg(test)]

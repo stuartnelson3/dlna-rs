@@ -34,7 +34,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        target: [ssdp_parse, soap_parse, range_parse, path_resolve]
+        target: [ssdp_parse, soap_parse, search_criteria, range_parse, path_resolve]
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@nightly

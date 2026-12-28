@@ -18,4 +18,11 @@ use crate::index::{Entry, ObjectId};
 pub trait ContentSource: Send + Sync {
     fn children(&self, id: &ObjectId) -> Option<Vec<Entry>>;
     fn entry(&self, id: &ObjectId) -> Option<Entry>;
+
+    /// Everything that a `Search` can find, each thing once, in any order.
+    /// `entry()` must give the same entry for each id in it. `None` means
+    /// that this source cannot be searched.
+    fn library(&self) -> Option<Vec<Entry>> {
+        None
+    }
 }

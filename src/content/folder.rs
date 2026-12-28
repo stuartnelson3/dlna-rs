@@ -30,6 +30,21 @@ impl ContentSource for FolderMirror {
     fn entry(&self, id: &ObjectId) -> Option<Entry> {
         self.index.entry(id)
     }
+
+    /// Every folder and every file below the root.
+    fn library(&self) -> Option<Vec<Entry>> {
+        let mut found = Vec::new();
+        let mut folders = vec![ObjectId::root()];
+        while let Some(id) = folders.pop() {
+            for entry in self.index.children(&id).unwrap_or_default() {
+                if let Entry::Container(folder) = &entry {
+                    folders.push(folder.id.clone());
+                }
+                found.push(entry);
+            }
+        }
+        Some(found)
+    }
 }
 
 #[cfg(test)]

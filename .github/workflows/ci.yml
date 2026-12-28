@@ -83,7 +83,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        target: [ssdp_parse, soap_parse, range_parse, path_resolve]
+        target: [ssdp_parse, soap_parse, search_criteria, range_parse, path_resolve]
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@nightly
@@ -93,5 +93,5 @@ jobs:
       - run: cargo install cargo-fuzz --locked
       - run: cargo fuzz run ${{ matrix.target }} -- -max_total_time=90
 
-# All four fuzz targets from docs/PLAN.md are covered above via the
+# All fuzz targets are covered above via the
 # matrix. A new target just needs adding to the `target` list.

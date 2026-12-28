@@ -15,6 +15,10 @@ use crate::content::music_library::{Mode, MusicLibraryView};
 use crate::core::content_source::ContentSource;
 use crate::index::{Container, Entry, ObjectId, SharedIndex};
 
+/// The mounts that a search can use, the best one first. Albums have a
+/// title from the tags and an artist, and folders have neither.
+const SEARCHED: [&str; 3] = ["albums", "folders", "songs"];
+
 struct Mount {
     prefix: &'static str,
     title: &'static str,
@@ -106,6 +110,17 @@ impl ContentSource for CompositeContentSource {
         }
         let (mount, local_id) = self.mount_and_local_id(id)?;
         Some(rewrap(mount.prefix, mount.source.entry(&local_id)?))
+    }
+
+    /// The library of one mount only. Every mount shows the same songs, so
+    /// the others would add each song again under another id.
+    fn library(&self) -> Option<Vec<Entry>> {
+        SEARCHED.iter().find_map(|prefix| {
+            let mount = self.mounts.iter().find(|mount| mount.prefix == *prefix)?;
+            let library = mount.source.library()?;
+            let entries = library.into_iter().map(|entry| rewrap(prefix, entry));
+            Some(entries.collect())
+        })
     }
 }
 
@@ -300,6 +315,27 @@ mod tests {
         let albums = composite.children(&artist_id).unwrap();
         assert_eq!(albums.len(), 1);
         assert_eq!(composite.entry(&artist_id).unwrap().id(), &artist_id);
+    }
+
+    #[test]
+    fn a_search_uses_the_best_view_that_is_there() {
+        for (views, prefix) in [
+            (vec![View::Folders, View::AllSongs, View::Albums], "albums$"),
+            (vec![View::AllSongs, View::Folders], "folders$"),
+            (vec![View::Artists, View::AllSongs], "songs$"),
+        ] {
+            let library = library_with(views);
+            let composite = CompositeContentSource::from_config(&library, small_index());
+            let found = composite.library().unwrap();
+            assert!(!found.is_empty());
+            for entry in found {
+                assert!(entry.id().as_str().starts_with(prefix));
+                assert_eq!(composite.entry(entry.id()), Some(entry));
+            }
+        }
+        let library = library_with(vec![View::Artists, View::RecentlyAddedSongs]);
+        let composite = CompositeContentSource::from_config(&library, small_index());
+        assert_eq!(composite.library(), None);
     }
 
     #[test]

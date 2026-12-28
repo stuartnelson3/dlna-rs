@@ -37,6 +37,7 @@ mod tests {
         let xml = document(ServiceType::ContentDirectory);
         for action in [
             "Browse",
+            "Search",
             "GetSearchCapabilities",
             "GetSortCapabilities",
             "GetSystemUpdateID",

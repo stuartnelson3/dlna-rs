@@ -234,7 +234,7 @@ async fn unimplemented_action_returns_a_soap_fault_with_500() {
     let client = reqwest::Client::new();
     let body = r#"<?xml version="1.0"?>
         <s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">
-          <s:Body><u:Search xmlns:u="urn:schemas-upnp-org:service:ContentDirectory:1"/></s:Body>
+          <s:Body><u:CreateObject xmlns:u="urn:schemas-upnp-org:service:ContentDirectory:1"/></s:Body>
         </s:Envelope>"#;
     let response = client
         .post(format!("{base}/ContentDirectory/control"))
