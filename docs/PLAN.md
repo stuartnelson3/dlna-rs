@@ -1263,5 +1263,6 @@ against an independent real tool. Met, verified above.
 Not phased yet — pick these up only as real need shows up, per the
 project's non-goals: client-specific quirk handling, real "Various
 Artists" compilation bucketing, inotify-based instant
-rescan, and a faster `Browse`. Every request groups the whole library
+rescan, a limit on connections and on slow clients (see
+`docs/THREAT_MODEL.md`), and a faster `Browse`. Every request groups the whole library
 again, about 45 ms for 11,000 songs.

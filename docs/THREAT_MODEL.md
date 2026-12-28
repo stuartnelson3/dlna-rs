@@ -108,10 +108,17 @@ LAN attacker can actually hit.
    (`src/core/search.rs`, `parse`): the text has at most 2 KB and at most 8
    brackets inside each other, which bounds the work and the recursion.
    Everything outside the supported part gets UPnP fault 708, never a
-   guess. A search reads the library once, like a Browse of all songs, and
+   guess. A reply has at most 1,000 entries, whatever the client asks for,
+   and says how many there are. A search reads the library once, and
    only the whole library can be searched (fault 720 otherwise): a search
    below one container would read the library again for each album in it.
    Fuzzed with `fuzz/fuzz_targets/search_criteria.rs`.
+
+   **Known gap: nothing limits the number of connections**, or how slowly
+   a client reads a reply. A device on the LAN that opens many of them can
+   use up the memory of a small server. A `Browse` without a
+   `RequestedCount` still gives the whole container. See "After MVP" in
+   `docs/PLAN.md`.
 
 ## Process-level hardening
 

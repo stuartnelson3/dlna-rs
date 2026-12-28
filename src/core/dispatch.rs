@@ -11,6 +11,10 @@ use crate::core::{didl, search, soap};
 use crate::index::{Entry, ObjectId};
 
 const CONTENT_DIRECTORY_URN: &str = "urn:schemas-upnp-org:service:ContentDirectory:1";
+/// The most entries in one reply to a `Search`, whatever the client asks for.
+/// `TotalMatches` tells it that there is more.
+const MAX_SEARCH_ENTRIES: usize = 1000;
+
 const CONNECTION_MANAGER_URN: &str = "urn:schemas-upnp-org:service:ConnectionManager:1";
 
 /// A UPnP standard error code and description. See the UPnP Device
@@ -149,7 +153,8 @@ fn search(
     let library = source.library().ok_or(DispatchError::InvalidAction)?;
     let found = criteria.select(library);
     let total_matches = found.len();
-    let entries = paginate(found, action);
+    let mut entries = paginate(found, action);
+    entries.truncate(MAX_SEARCH_ENTRIES);
     Ok(entries_response(
         "Search",
         &entries,
@@ -535,6 +540,37 @@ mod tests {
         let service = ServiceType::ContentDirectory;
         let response = handle(service, &capabilities, &source, "http://h:1").unwrap();
         assert!(response.contains("<SearchCaps>dc:title,upnp:artist,"));
+    }
+
+    #[test]
+    fn one_search_reply_has_a_limit() {
+        let mut builder = IndexBuilder::new();
+        for n in 0..=MAX_SEARCH_ENTRIES {
+            builder.add_container(&ObjectId::root(), format!("Folder {n}"));
+        }
+        let source = FolderMirror::new(SharedIndex::new(builder.build()));
+        let service = ServiceType::ContentDirectory;
+        // Zero, and a missing number, mean "everything".
+        for count in [
+            &[("RequestedCount", "0")][..],
+            &[],
+            &[("RequestedCount", "5000")],
+        ] {
+            for (start, expected) in [("0", MAX_SEARCH_ENTRIES), ("1000", 1)] {
+                let mut args = vec![
+                    ("ContainerID", "0"),
+                    ("SearchCriteria", "*"),
+                    ("StartingIndex", start),
+                ];
+                args.extend(count);
+                let response = handle(service, &action("Search", &args), &source, "http://h:1");
+                let response = response.unwrap();
+                let returned = format!("<NumberReturned>{expected}</NumberReturned>");
+                assert!(response.contains(&returned), "{args:?}");
+                // So the client knows that there is more.
+                assert!(response.contains("<TotalMatches>1001</TotalMatches>"));
+            }
+        }
     }
 
     #[test]
