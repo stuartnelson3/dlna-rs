@@ -71,7 +71,7 @@ fn find_body(reader: &mut Reader<&[u8]>) -> Result<(), ParseError> {
     loop {
         match reader.read_event().map_err(|_| ParseError::Malformed)? {
             Event::Eof => return Err(ParseError::NoAction),
-            Event::Start(e) if e.local_name().as_ref() == b"Body" => return Ok(()),
+            Event::Start(e) if e.local_name().into_inner() == "Body" => return Ok(()),
             _ => {}
         }
     }
@@ -118,10 +118,7 @@ fn read_text_until_end(reader: &mut Reader<&[u8]>) -> Result<String, ParseError>
             // Trimmed once, here, on the fully assembled value - not per
             // fragment (see the comment on `trim_text` above).
             Event::End(_) => return Ok(value.trim().to_string()),
-            Event::Text(t) => {
-                let decoded = t.decode().map_err(|_| ParseError::Malformed)?;
-                value.push_str(&decoded);
-            }
+            Event::Text(t) => value.push_str(&t),
             // quick-xml surfaces an entity/character reference (`&amp;`,
             // `&#38;`, ...) as its own event, separate from the plain
             // text around it - real regression, found on a real device:
@@ -152,7 +149,7 @@ fn resolve_general_ref(r: &BytesRef) -> Result<String, ParseError> {
     if let Some(ch) = r.resolve_char_ref().map_err(|_| ParseError::Malformed)? {
         return Ok(ch.to_string());
     }
-    match r.decode().map_err(|_| ParseError::Malformed)?.as_ref() {
+    match &**r {
         "amp" => Ok("&".to_string()),
         "lt" => Ok("<".to_string()),
         "gt" => Ok(">".to_string()),
@@ -163,7 +160,7 @@ fn resolve_general_ref(r: &BytesRef) -> Result<String, ParseError> {
 }
 
 fn local_name_string(e: &BytesStart<'_>) -> String {
-    String::from_utf8_lossy(e.local_name().as_ref()).into_owned()
+    e.local_name().into_inner().to_string()
 }
 
 /// Builds a successful action response envelope.
