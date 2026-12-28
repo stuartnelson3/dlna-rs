@@ -24,8 +24,10 @@ this repo tracks instead of GitHub issues.
 - Discovery over SSDP, a ContentDirectory service, and HTTP file serving
   with Range support. That is enough for TVs, Sonos-class speakers, VLC,
   and BubbleUPnP to find and play files.
-- Search in the whole library by title, artist, album and class
-  (`Search`). It finds each song and each album once.
+- Search in the whole library by title, artist and album (`Search`). It
+  finds each song and each album once. A class works too, but an album has
+  the class of a folder here, `object.container.storageFolder`, so a search
+  for `object.container.album` finds nothing.
 - Rescans the media directory on a timer or on `SIGHUP`, so new files
   show up without a restart.
 - Real Albums, Artists, and Recently Added views, computed live off the
