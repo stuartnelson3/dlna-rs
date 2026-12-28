@@ -1,8 +1,8 @@
 # Design
 
-This is a living document. Update it in the same PR that changes the design
-it describes — don't let it drift from what's actually built. For the
-step-by-step build order, see [`PLAN.md`](PLAN.md).
+This document describes the code as it is now. Update it in the same commit
+that changes the design. The history, with the reasons at the time and the
+checks of each step, is in [`PLAN.md`](PLAN.md).
 
 ## What this is
 
@@ -29,7 +29,8 @@ in the abstract:
   are transformed.
 - **Extension points**, expressed as traits with default implementations
   shipped in the same binary:
-  - `ContentSource` — given a container ID, returns its children. This is
+  - `ContentSource` — given a container ID, returns its children. Its
+    `library()` gives everything that a `Search` can find. This is
     how "Folders" vs. "Albums/Artists/Recently Added" gets built, and it's
     the seam a downstream consumer would use to organize content
     differently without touching core.
@@ -37,20 +38,19 @@ in the abstract:
     `supports_range()` flag. The default (`PassthroughSource`) serves
     files byte-for-byte. This is where a downstream fork would plug in
     transcoding — not something this project builds.
-  - `MetadataProvider` — given a file path, returns whatever title/artist/
-    album metadata is available. Two implementations ship: a cheap,
-    filename-only one used on every Browse, and a `lofty`-backed one
-    that reads real tags once per file, at scan time (Phase 12).
+  - `MetadataProvider` — given a file path, returns its title, track
+    number, artist, album, genre and audio properties. The scanner calls
+    it once per file. `TagMetadata` reads the tags with `lofty`, and takes
+    the title and track number from the filename when the tag has none.
+    `CachedTagMetadata` puts an optional cache on disk in front of it.
   - `ArtSource` — given a resolved item path, returns its cover art, if
-    it has any (Phase 12). The default checks an embedded picture
-    first, then falls back to a loose `cover.jpg`/`folder.png`-style
-    file or an `Artwork`-style subfolder beside the track (Phase 13,
-    added once real use showed most real albums use a loose file, not
-    an embedded picture). Reads fresh from disk per request, like
-    `ByteSource`, so a large library's cover art never sits in memory.
+    it has any. The default checks an embedded picture first, then a loose
+    `cover.jpg`/`folder.png`-style file or an `Artwork`-style subfolder
+    beside the track or one directory above it. It reads from disk for each
+    request, so the art of a large library never sits in memory.
 
 It's one crate with modules that mirror this boundary
-(`core::{ssdp, http, didl, dispatch}`, `content::*`, `transform::*`,
+(`core::{ssdp, http, soap, dispatch, search, didl}`, `content::*`, `transform::*`,
 `metadata::*`), not a multi-crate workspace. The trait definitions live in
 `core`; implementations depend on `core`, never the reverse. Splitting into
 separate published crates is deferred until an actual second consumer shows
@@ -63,7 +63,7 @@ project is trying to avoid.
 Every `core` module wraps some specific third-party crate to do its actual
 work — `hyper` for HTTP, `tokio`/`socket2` for the SSDP socket, `if-addrs`
 for interface lookup, `quick-xml` for XML. Each of those was a considered
-choice (see `SPEC.md`'s crate table) but not an irreversible one — the
+choice but not an irreversible one — the
 whole reason to isolate "protocol mechanics" in `core` is so a choice like
 that can change later without a ripple effect. That only holds if the
 module's *public* API never requires a caller to name the backend's own
@@ -84,8 +84,8 @@ is no, something is leaking.
    nothing at all.
 2. For whatever genuinely is consumed from outside, check its
    signature for backend types: `hyper::*`, `tokio::net::*`,
-   `socket2::*`, `if_addrs::*`, `quick_xml::*`, and so on as new backends
-   get added (`redb` and `symphonia` in later phases, most likely). If one
+   `socket2::*`, `if_addrs::*`, `quick_xml::*`, `lofty::*`, `redb::*`, and
+   so on as new backends get added. If one
    shows up in a `pub fn`'s parameters or return type, or in a `pub`
    struct's `pub` field, that's a leak — narrow the type to something this
    crate owns (a wrapper struct, an enum, plain std types) before it ships.
@@ -105,353 +105,192 @@ add a one-line re-export to the `fuzz_support` module in `src/lib.rs`:
 ```rust
 #[doc(hidden)]
 pub mod fuzz_support {
-    pub use crate::core::ssdp::message::parse_search_request;
-    // pub use crate::core::soap::parse_body; // whenever soap_parse lands
+    pub use crate::core::search::parse as parse_search_criteria;
+    // one line for each function that a fuzz target needs
 }
 ```
 
-The module it re-exports from stays `pub(crate)`. This is the pattern for
-every future fuzz target (`soap_parse`, `range_parse`, `path_resolve` — see
-`PLAN.md` Phases 5–6): one new line here, not a visibility change there.
+The module it re-exports from stays `pub(crate)`. A new fuzz target is one
+new line here, not a visibility change there.
 
 **Precedent, if you want the worked example:** `core::http` wraps `hyper`.
-`HttpServer::bind`/`serve`/`local_addr` take and return only `Ipv4Addr`,
-`u16`, `String`, `Uuid`, `SocketAddr` — no `hyper` type anywhere. Its
+`HttpServer::bind`/`serve`/`local_addr` take and return only `std` types,
+`Uuid` and implementations of this crate's own traits — no `hyper` type
+anywhere. Its
 `router`/`description`/`scpd` submodules (where `hyper::Method` and
 `quick_xml` actually appear) are `pub(crate)`, reachable only through
 `HttpServer`. `core::ssdp` follows the same shape: `Ssdp`'s public API is
 backend-free, and `message`/`targets` are `pub(crate)`, with the one
 legitimate external need (the `ssdp_parse` fuzz target) going through
-`fuzz_support` instead of widening the module.
+`fuzz_support` instead of widening the module. `lofty` is named only in
+`metadata::tags`, and `redb` only in `metadata::tag_cache`.
 
-## Current state
+`HttpServer::bind` takes `impl ContentSource`, `impl ByteSource` and
+`impl ArtSource`, and makes the trait objects itself. So `main.rs` and
+`tests/` name only the concrete types, and the traits stay `pub(crate)`.
+`rescan::build_tags` does the same for `MetadataProvider`: it returns an
+`Arc` that `main.rs` passes on without naming the trait.
 
-Phases 1 through 3 are done. The binary parses CLI args, loads and validates
-`dlna-rs.toml` (full schema, `deny_unknown_fields` everywhere, fails loudly
-on a bad port/UUID/log-level/view name), and shuts down cleanly on
-SIGTERM/SIGINT. On top of that, it now answers SSDP discovery: it joins
-the `239.255.255.250:1900` multicast group on the configured interface,
-answers `M-SEARCH` for all five identities it advertises (root device,
-UUID, device type, ContentDirectory, ConnectionManager), re-announces
-`ssdp:alive` on a configurable interval, and sends `ssdp:byebye` on
-shutdown. `src/core/ssdp/message.rs` holds the pure parse/build functions;
-`src/core/ssdp/mod.rs` is the socket plumbing around them; `src/core/net.rs`
-resolves a configured interface name to its IPv4 address (needed both for
-joining the right multicast interface and for building the LOCATION URL).
+## Start, run and stop
 
-Verified against a real LAN, not just unit tests: `examples/ssdp_discover.rs`
-sends an M-SEARCH and prints every response, `examples/ssdp_monitor.rs`
-passively watches all SSDP multicast traffic. Both are checked-in tools for
-repeatable manual verification, not one-off scripts — run them again
-whenever SSDP behavior needs a real-world sanity check.
+`main.rs` reads the config, finds the IPv4 address of the configured
+interface, and binds SSDP and HTTP with an empty index. Clients can find the
+server at once, and the first scan fills the library a moment later.
 
-Phase 3 adds the other half of discoverability: a real HTTP server
-(`hyper` 1.x direct — a plain `TcpListener` accept loop, no framework)
-serving `/description.xml` and SCPD documents for both services. Two new
-core modules: `core::device` holds `ServiceType` and the URL scheme both
-SSDP and HTTP need to agree on (moved out of `core::ssdp::targets`, which
-had no business owning a concept it merely consumes), and `core::http`
-holds the router (`router.rs`, a pure synchronous `route()` match — same
-"decision separate from execution" shape as everything else so far),
-the device description builder (`description.rs`, pure like the SSDP
-message builders), and static SCPD content (`scpd.rs` + `scpd/*.xml`,
-`include_str!`'d — SCPD doesn't vary at runtime, so it isn't generated).
+`uuid = "auto"` makes a new UUID at each start, so a client sees a new
+server after each restart. Set a fixed UUID to prevent that.
 
-Phase 4 adds the first of the three extension-point traits:
-`ContentSource`, with its first implementation, `content::folder::FolderMirror`,
-a 1:1 filesystem mirror. It's backed by two new top-level modules —
-`index.rs` (the in-memory tree: `ObjectId`, `Entry`/`Container`/`Item` as
-the read-only view, `IndexBuilder` as the only way to construct one) and
-`scanner.rs` (`walkdir`-based, builds an `Index` from the configured media
-directories) — kept at the top level rather than under `content/` because
-both `FolderMirror` now and `MusicLibraryView` later (Phase 8) read the
-*same* index, just presenting different tree shapes over it; it isn't
-either source's private state.
+SIGTERM and SIGINT send `ssdp:byebye` and stop the server.
 
-Phase 5 wires that trait up to real SOAP requests: `core::soap` (envelope
-parsing/building), `core::dispatch` (routes an action to a handler,
-returns a response or fault envelope), and `core::didl` (renders
-`index::Entry` as DIDL-Lite XML, plus the per-format `protocolInfo` table).
-`ContentSource` itself moved to `core::content_source` — Phase 4 had
-followed the spec's file-tree sketch and defined it in `content/mod.rs`,
-which turned out to directly contradict the spec's own prose ("the traits
-[live in] core... implementations depend on core, never the reverse").
-That contradiction was harmless while nothing in `core` needed the trait
-yet; `core::dispatch` needing to call through it is what would have made
-the wrong dependency direction permanent, so it got fixed first. `Http-
-Server::bind` takes `impl ContentSource` (generic, not `Arc<dyn
-ContentSource>`) specifically so that `main.rs` and `tests/integration.rs`
-— separate crates from the library, since a package with both a lib and a
-bin target compiles them separately — never need to import `ContentSource`
-at all; they just pass a `FolderMirror` and the type-erasure to `Arc<dyn
-ContentSource>` happens inside `bind`. That's what let `content_source`
-(and `didl`, `dispatch`, `soap`, and `device`, once the same grep-for-
-external-use check was actually applied to them) stay `pub(crate)` instead
-of `pub` — see the encapsulation guidance below.
+## Discovery (`core::ssdp`, `core::net`, `core::device`)
 
-Phase 6 adds the second extension-point trait, `ByteSource`
-(`core::byte_source`), with `PassthroughSource` (`transform::passthrough`)
-as its implementation, and wires real file-serving into `core::http`:
-`/item/{id}` GET/HEAD, with `Range` support (`core::http::range`).
-`HttpServer::bind` takes `impl ByteSource` the same way it already took
-`impl ContentSource` — same reasoning, same payoff (`core::byte_source`
-stays `pub(crate)`). One real adaptation from the spec's literal design:
-the "path resolution" security concern (§7's `&str -> Result<PathBuf,
-Error>`, reject `..`/traversal) assumes a URL that embeds a real path
-fragment. This project's `/item/{id}` scheme (decided in Phase 5) is an
-opaque ID that only ever drives an index lookup — no attacker string is
-ever concatenated into a filesystem path, so that bug class has no way in
-here. The actual residual risk is `follow_symlinks` letting something
-inside the configured root resolve to a target outside it, which is a
-filesystem-verification question, not a string-parsing one — see
-`docs/THREAT_MODEL.md` and `docs/PLAN.md` Phase 6 for the full reasoning
-and what got built instead.
+The server joins `239.255.255.250:1900` on the configured interface. It
+answers `M-SEARCH` for the five identities it has: root device, UUID, device
+type, `ContentDirectory` and `ConnectionManager`. It sends `ssdp:alive` on an
+interval (`[ssdp] notify_interval`). The `max-age` in each message is twice
+that interval, so one lost message does no harm. `SO_REUSEADDR` and
+`SO_REUSEPORT` (`socket2`) let other UPnP software on the host share the port.
 
-Phase 7 makes the index a *live* thing instead of a value computed once at
-startup: `index::SharedIndex` (an `Arc<RwLock<Index>>` handle) and
-`rescan.rs` (a sleep-then-scan loop, each scan on a blocking thread pool
-task so directory walking never stalls the async runtime). The design
-choice worth calling out: `SharedIndex` isn't private state inside
-`FolderMirror` — it's its own type specifically so Phase 8's
-`MusicLibraryView`, which the spec says "queries the same underlying
-Index `FolderMirror` reads from," can hold a clone of the exact same
-handle. A rescan replacing the index updates every `ContentSource`
-reading through a clone of it, automatically — nothing to separately
-invalidate. `main.rs` also changed shape here: it now binds HTTP/SSDP
-with an empty index and starts serving immediately, and the rescan task
-(spawned right after) does the real populate — SSDP/`description.xml`
-answer right away rather than waiting on a first scan that could be slow
-for a large library.
+`message.rs` holds the pure functions that read and write messages, and
+`mod.rs` holds the socket. `core::device` holds the service types and URL
+paths that SSDP and HTTP must agree on.
 
-`SIGHUP` also starts a rescan. `main.rs` turns the signal into a
-`tokio::sync::Notify`, so the loop waits for the timer or a request and
-knows nothing about signals. This covers media on NFS, where inotify does
-not report changes that another machine makes. Requests during a scan
-give one more scan after it. The config is not read again.
+`examples/ssdp_discover.rs` and `examples/ssdp_monitor.rs` check this on a
+real network.
 
-Object IDs are stable. A client keeps stream URLs, which hold IDs, so a
-rescan during playback must not move an ID to another file. A media
-directory's ID is a hash of its full path. Every other ID is a hash of
-the parent ID and the file or folder name. The hash is 64-bit FNV-1a,
-written in `index.rs`, because the result must not change between builds.
-The server stores no ID map. A rename or a move gives a new ID, and so
-does a change to a media directory's path in the config.
+## HTTP (`core::http`)
 
-Phase 8 adds the third extension-point trait, `MetadataProvider`
-(`core::metadata_provider`), narrower than the spec's own description of
-it. SPEC.md §10 lists title, artist, album, track, and genre as this
-trait's job. But §5.1 already defines how MVP groups albums and artists:
-by folder structure, read straight off `SharedIndex`. Giving both
-`MetadataProvider` and the folder heuristic a claim on artist and album
-would let them disagree on a real, messy library, so `MetadataProvider`
-now does only what §5.1 leaves undone — pull a track number and a clean
-title out of a filename (`metadata::filename::FilenameMetadata`). A
-future tag-reading provider can add real artist/album/genre fields; the
-`Metadata` struct already leaves room.
+A plain accept loop on `hyper`, with no framework and one task per
+connection. `route()` is a pure function from method and path to one of
+these:
 
-`content::music_library::MusicLibraryView` is the grouping logic itself.
-It holds a `SharedIndex` clone, the same one `FolderMirror` reads. An
-album is still always a track's direct parent folder — no separate
-index, no extra scan — but since Phase 14, its displayed title and
-which artist it groups under prefer a real tag over the folder, when
-every track in that folder agrees on the tag (see `docs/PLAN.md`'s
-Phase 14 section). That's also how the same artist's albums merge into
-one Artists entry even when they sit in different real folder shapes —
-a proper `Artist/Album` tree and a flat top-level album folder, say.
-`content::composite::CompositeContentSource` then mounts one
-`ContentSource` per configured view under its own ID prefix, joined with
-`$` (`"albums$42"`) rather than MiniDLNA's `/`, since the router already
-rejects `/` inside an object ID and a different separator needed no
-router change. An ID with no matching prefix, or a known prefix paired
-with an ID its mount doesn't recognize, returns `None` — the same
-fail-closed contract every `ContentSource` here keeps.
+| Request | Gives |
+|---|---|
+| `GET /description.xml` | The device description |
+| `GET /{service}/scpd.xml` | The actions of a service. They are files in the program, because they never change |
+| `POST /{service}/control` | A SOAP action |
+| `GET` or `HEAD /item/{id}` | The file, or the part that `Range` names |
+| `GET /art/{id}` | The cover art |
 
-A property test (an arbitrary real directory tree, scanned for real,
-browsed through Albums and Artists) caught three real bugs before this
-phase shipped: a top-level entry reporting its real folder parent
-instead of the view's own root, a folder that holds both a track and a
-sub-folder leaking that sub-folder into the track listing, and a folder
-that qualifies as both an album and an artist getting shown — and
-answered for — in both roles at once. `docs/PLAN.md`'s Phase 8 section
-has the full account of each bug and its fix; worth reading as a
-worked example of what this kind of property test is actually for.
+The SCPD files declare only the actions that the server has. There are no
+events: a `SUBSCRIBE` gets a 404, which UPnP permits.
 
-Phase 9 changes no design. It tests one. Nothing in `src/` gained a new
-module or a new trait; the work was proving three things that were true by
-construction but never actually checked: all four fuzz targets survive a
-sustained 120-second run, `dlna-rs` itself carries zero unsafe code (an
-independent `cargo geiger` check, not just the compiler's
-`#![forbid(unsafe_code)]`), and a panic in one connection's task really
-does leave every other connection untouched. A real test now proves that
-last claim; before this phase, only a doc comment did.
-`systemd/dlna-rs.service` ships the deployment half: every sandboxing
-directive in it was verified against a real running instance, not written
-from documentation alone, and a real negative control
-(`RestrictAddressFamilies` without `AF_NETLINK`) confirmed that dropping
-the wrong permission fails loudly at startup instead of quietly breaking
-interface resolution. See `docs/PLAN.md`'s Phase 9 section for the full
-verification log.
+Files are streamed in parts, never read into memory whole. An ID in a URL is
+only a key for the index, and never becomes part of a path.
+`resolve_within_roots` checks before each read that the real path is still
+inside a configured media directory. See
+[`THREAT_MODEL.md`](THREAT_MODEL.md).
 
-Phase 11 is real-client sign-off, not new design either. A third-party
-control point, the DTS Play-Fi app, found `dlna-rs` over SSDP, browsed its
-library, and played back both FLAC and MP3 with working seek, including a
-24-bit FLAC. That closes the loop this whole document has described in the
-abstract: a real DLNA client, not this project's own test tooling,
-exercising discovery, ContentDirectory, and Range serving together. See
-`docs/PLAN.md`'s Phase 11 section for the details.
+## SOAP actions (`core::soap`, `core::dispatch`, `core::didl`)
 
-Phase 12 is the first real post-MVP addition: real tag reading and
-embedded cover art, using `lofty` rather than the `symphonia` the
-private planning notes originally named (see `docs/PLAN.md`'s Phase 12
-section for the comparison and why it changed). It adds the fourth
-extension point, `ArtSource`, and gives `MetadataProvider` a second real
-implementation, `metadata::tags::TagMetadata`, alongside the existing
-filename-only one. The two live side by side on purpose: the cheap one
-still runs on every Browse to sort tracks, and the `lofty`-backed one
-runs once per file, at scan time, with its result cached on `index::Item`.
-`lofty` itself is named in exactly one file. Nothing in `core`, the
-scanner's call shape, or any consumer would need to change if that
-backend were ever swapped for something else.
+`ContentDirectory` has `Browse`, `Search`, `GetSearchCapabilities`,
+`GetSortCapabilities` and `GetSystemUpdateID`. `ConnectionManager` has
+`GetProtocolInfo`, `GetCurrentConnectionIDs` and `GetCurrentConnectionInfo`.
+Everything else gets a fault.
 
-Phase 13 followed directly from real use: Phase 12's `ArtSource` only
-found a picture embedded in a track's own tag, and a real ~980-album
-library survey (`scripts/survey_cover_art.sh`) showed most albums don't
-have one — they use a loose `cover.jpg`/`folder.png`-style file or an
-`Artwork`-style subfolder instead. `metadata::cover_files` adds that
-lookup as a plain filesystem search, with no tag parsing and no
-dependency on `lofty`, and `TagMetadata` tries it only after an embedded
-picture comes up empty. `TagMetadata` also gained the configured media
-roots at construction, so the lookup's "check the directory above, too"
-step (needed for multi-disc albums whose art sits beside the disc
-subfolders, not inside them) can never step outside a configured
-directory — the same containment property `core::http`'s
-`resolve_within_roots` enforces for every file this server serves,
-applied here rather than assumed.
+`GetSystemUpdateID` always gives 1, so a client cannot use it to see that
+the library changed.
 
-Phase 14 finally lets Albums/Artists grouping use the tag data Phase 12
-added, which it had ignored until now. Album identity is untouched —
-still the real folder that directly holds a track — but its display
-title and artist grouping now prefer a real tag over the folder when
-every track in that folder agrees on it (see `docs/PLAN.md`'s Phase 14
-section for the exact rule and why a disagreement, a real compilation,
-falls back to the plain Phase 8 heuristic instead of guessing). A tag-
-derived artist can span several real folders at once — a proper nested
-tree and a flat top-level album folder for the same artist, unified
-into one Artists entry — so it has no backing `Index` container of its
-own; `music_library.rs` hand-builds one with a synthetic id that can
-never collide with a real `Index`-allocated id (always 16 hex digits,
-with no `:`).
+`core::didl` writes index entries as DIDL-Lite. A field that is not known is
+left out, never empty or zero. Its table of audio formats is also what the
+scanner uses to decide which files are audio. `lofty` gives the bitrate in
+kilobits per second and DLNA wants bytes per second. `metadata::tags`
+converts it once, so nothing else sees the unit of `lofty`.
 
-Phase 15 adds `metadata::tag_cache::CachedTagMetadata`, a persistent
-on-disk cache in front of `TagMetadata`'s real `lofty` reads, backed by
-`redb` and confined to that one module the same way `lofty` is confined
-to `metadata::tags`. It's off by default (`[tag_cache]`) - the first
-config toggle since Phase 12, because unlike every prior addition this
-one needs a real writable path, which `systemd/dlna-rs.service`'s
-default sandboxing doesn't grant. `core::metadata_provider::MetadataProvider`
-gained one new method, `retain_only` (default no-op), so `rescan_once`
-can tell a stateful provider which paths are still real after a scan,
-without `FilenameMetadata`/`TagMetadata` needing to care.
+An album container carries its artist, as `dc:creator` and `upnp:artist`, so
+that a client can tell two albums called "Greatest Hits" apart. It is the
+title of the artist the album has in the Artists view, and only if that
+artist comes from tags. An album that is grouped by its folder has none,
+because a folder such as "Compilations" is not an artist.
 
-Phase 16 sends real audio properties on `<res>` -
-duration/bitrate/sample rate/bit depth/channel count - reusing the
-same `lofty` read `metadata::tags` already did for artist/album/genre,
-not a new one. The one real unit-conversion decision (`lofty` reports
-bitrate in kbps, the DLNA spec's `res@bitrate` wants bytes/sec) happens
-once, in `metadata::tags`, so nothing past that point - `Item`,
-`TrackTags`, the cache, `core::didl` - ever sees `lofty`'s own unit.
+Each container has the class `object.container.storageFolder`, albums
+included, because real clients depend on it.
 
-An album container also carries its artist, as `dc:creator` and
-`upnp:artist`, so that a client can tell two albums called "Greatest
-Hits" apart. It is the title of the artist the album has in the Artists
-view, and only if that artist comes from tags. An album that is grouped
-by its folder has none, because a folder such as "Compilations" is not an
-artist. The class stays `storageFolder`, because real clients depend on it.
+### Search (`core::search`)
 
-See [`PLAN.md`](PLAN.md) for what's next and why the phases are ordered the
-way they are.
+`parse` turns the criteria into a value, and `matches` tests one entry
+against it. Both are pure. The fields are `dc:title`, `upnp:artist`,
+`upnp:album` and `upnp:class`. The operators are `contains`, `=`,
+`derivedfrom` (class only), `exists`, `and` and `or`, with brackets, and `*`
+for everything. Upper and lower case are the same, and so are the two ways
+to write an accent in Unicode.
 
-## Two things not in the original spec
+- Only container `0` can be searched.
+- A search uses one view: Albums, else Folders, else All Songs. The same
+  song has another ID in each view, and must come back once.
+- A class is compared with the class that `Browse` sends, so a search for
+  `object.container.album` finds nothing.
+- A reply has at most 1,000 entries. `TotalMatches` tells the client that
+  there is more.
 
-- **`[ssdp] notify_interval`** — the spec called for a configurable NOTIFY
-  interval but never added the config table for it. Added in Phase 2;
-  `CACHE-CONTROL: max-age` on every advertisement is derived as twice this
-  value.
-- **`if-addrs` and `socket2` dependencies** — needed for interface-name-to-IP
-  resolution and for `SO_REUSEADDR`/`SO_REUSEPORT` (so other UPnP software
-  on the same host can share port 1900), neither of which the original
-  crate table anticipated. Both are small, pure-Rust-facing wrappers; the
-  unsafe FFI they do internally doesn't touch `forbid(unsafe_code)` in our
-  own crates.
-- **SCPD declares only implemented actions, not the full UPnP-optional
-  set.** The Phase 3 plan originally called for spec-complete SCPD (every
-  action UPnP allows for `ContentDirectory`/`ConnectionManager`, whether or
-  not this server implements it). Real minimal servers don't do that —
-  MiniDLNA's own SCPD lists only what it actually supports. Followed that
-  precedent instead: SCPD as an honest capability list.
-- **`ByteSource` reads are buffered, not streamed**, and boxed by hand
-  instead of using the `async-trait` crate. Neither was in the spec's
-  crate table (which didn't anticipate needing either choice) — both are
-  Phase 6 calls made for files this size (see `docs/PLAN.md` Phase 6).
+## Index and scans (`index.rs`, `scanner.rs`, `rescan.rs`)
 
-## Encapsulation, one more round
+The index is a tree in memory. `IndexBuilder` is the only way to make one.
+Each scan walks the media directories with `walkdir`, builds a new index and
+puts it in place of the old one. There is no update in place to get wrong.
+`SharedIndex` is the handle that all views read through, so a scan updates
+all of them at once.
 
-Applying the same test from above to everything Phase 6 added:
-`core::byte_source` (the trait), `core::http::range` (parsing), and
-`transform::passthrough` were checked against `main.rs`/`tests/`/`fuzz/`
-the same way `content_source`/`didl`/`dispatch`/`soap` were last time.
-Only `transform::passthrough::PassthroughSource` (a concrete type
-`main.rs` and `tests/integration.rs` construct directly, same as
-`FolderMirror`) and `core::http::range::parse`/
-`core::http::router::parse_item_path` (needed by their fuzz targets, via
-`fuzz_support`) cross the boundary; `core::byte_source` itself stays
-`pub(crate)`.
+A scan starts at startup (`[rescan] on_startup`), after each `interval`, and
+on `SIGHUP`. `main.rs` turns the signal into a `tokio::sync::Notify`, so the
+loop knows nothing about signals. This covers media on NFS, where inotify
+does not report changes that another machine makes. Scans never overlap.
+Requests during a scan give one more scan after it. The config is not read
+again.
 
-Phase 8 added four modules; the same grep check gave four different
-answers. `core::metadata_provider` (the trait) stays `pub(crate)` —
-nothing outside `core` names it directly, only the concrete
-`FilenameMetadata` type. `content::composite` is `pub` — `main.rs` and
-`tests/integration.rs` both construct `CompositeContentSource` directly,
-the same real-external-use test every other `pub` module here passes.
-`content::music_library` and `metadata::filename` are `pub(crate)`:
-unlike `FolderMirror` or `PassthroughSource`, `MusicLibraryView` and
-`FilenameMetadata` are never constructed outside `src/` — only
-`content::composite`/`metadata::tags` (sibling modules, same crate)
-reach them, so the grep check says `pub(crate)`, not `pub`, and that's
-what they are. (The top-level `metadata` module itself became `pub` in Phase 12, once
-something outside `src/` genuinely needed one of its submodules; see
-below.) Worth narrowing later if a real external caller
-shows up; not worth guessing at now.
+**Object IDs are stable.** A client keeps stream URLs, which hold IDs, so a
+scan during playback must not move an ID to another file. A media
+directory's ID is a hash of its full path. Every other ID is a hash of the
+parent ID and the file or folder name. The hash is 64-bit FNV-1a, written in
+`index.rs`, because the result must not change between builds. The server
+stores no ID map. A rename or a move gives a new ID, and so does a change to
+a media directory's path in the config.
 
-Phase 12 added two more modules. `metadata::tags` (holding
-`TagMetadata`) is `pub`: `main.rs` and `tests/integration.rs` both
-construct it directly, to pass as `HttpServer::bind`'s `art_source`
-argument, the same real-external-use test everything else here passes.
-That's also why the top-level `metadata` module (`src/lib.rs`) went
-from `pub(crate)` to `pub` this phase. A module can never be more open
-than its parent, and `main.rs` now genuinely needs to reach through it.
-`core::art_source` (the `ArtSource` trait) stays `pub(crate)`, same
-reasoning as `core::byte_source`: `HttpServer::bind` takes `impl
-ArtSource + 'static`, so `main.rs` and `tests/integration.rs` only ever
-need to name the concrete `TagMetadata` type, never the trait itself.
+**The tag cache** (`[tag_cache]`, off by default) keeps the result of each
+tag read on disk with `redb`, by path, size and modification time. It is off
+because it needs a path that the server can write, and the systemd unit
+grants none. Every record can be made again from the file, so a lost or
+broken one is only a miss. `CACHE_SCHEMA` goes up when a field is added or
+gets another value for the same file. After a scan, `retain_only` drops the
+records of files that are gone.
 
-Phase 13 added `metadata::cover_files`, a plain (non-`pub(crate)`)
-module: nothing outside `metadata::tags` calls it, so it stays as
-private as Rust allows — the same grep check as everywhere else, just
-answering "not even `pub(crate)`" this time instead of one of the more
-open answers.
+## Library views (`content::*`)
 
-Phase 15 added `metadata::tag_cache`, `pub(crate)` rather than
-`pub(super)`: unlike `cover_files`, its one real caller,
-`rescan::build_tags`, lives in a *sibling* top-level module, not inside
-`metadata` itself, so it needs crate-wide (not just `metadata`-wide)
-visibility. `main.rs` never names `CachedTagMetadata` or
-`MetadataProvider` directly - it only holds the opaque `Arc` that
-`rescan::build_tags` (itself `pub`, since `main.rs` does call that one)
-hands back, inferred through that function's own return type. That
-indirection is why `build_tags` lives in `rescan.rs`, not `main.rs`,
-even though the decision it makes (`[tag_cache]` on or off) is read
-straight out of `main.rs`'s own `Config`.
+`CompositeContentSource` shows the views in `[library] views` side by side.
+Each has a prefix, joined to the ID with `$`, as in `albums$42`. An unknown
+prefix or ID gives nothing, which becomes fault 701.
+
+- **`FolderMirror`** shows the folders as they are on disk.
+- **`MusicLibraryView`** makes All Songs, Albums, Artists, and the two
+  Recently Added views. It computes them from the index for each request.
+  `snapshot()` walks the index once per request, because one walk per album
+  made a real library too slow to browse.
+
+**An album is the folder that directly holds a track.** Its title is the
+album tag if all its tracks that have one agree, else the name of the folder.
+
+**The artist of an album** is the first of these that all its tracks agree
+on:
+
+1. the `ALBUMARTIST` tag
+2. the `ARTIST` tag
+3. the lead artist of the `ARTIST` tag, without guests ("Band feat. Guest")
+4. the folder above the album, if it is not a media directory
+
+A folder with the name of an artist from tags joins that artist. So albums
+of one artist come together, also when they are in different folders. If the
+tracks disagree, the folder decides, and nothing is guessed. An album with
+no artist is still in Folders and Albums.
+
+An artist from tags has no folder of its own, so its ID is made from the
+name: `tag-artist:` and the name with `%XX` for each byte that is not a plain
+letter, digit, `-`, `.` or `_`. The IDs must be pure ASCII, because a real
+client changes other text when it sends an ID back.
+
+**Order.** Artists ignore case and a leading "The". Tracks are in the order
+of their numbers, after the subfolders. Equal albums and artists are in the
+order of their IDs, so that each request gives the same order and a client
+can read a list in pages.
 
 ## Config
 

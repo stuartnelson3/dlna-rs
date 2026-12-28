@@ -1,19 +1,26 @@
 # Implementation plan
 
-This is the working plan for building `dlna-rs`, tracked here instead of
-GitHub issues so the plan and the code stay in the same history. Each phase
-has a goal, concrete tasks, and an exit criterion — a check you can actually
-run, not a feeling. Work the phases roughly in order; a later phase can start
-early if it's genuinely unblocked, but don't call a phase done until its exit
-criterion passes.
+This is the record of how `dlna-rs` was built, phase by phase, with the
+reasons and the checks of each step. All phases are done. What could come
+next is in "After MVP" at the end.
 
-Check off tasks as you go (`[x]`). When a phase's design changes during
-implementation, edit this file in the same PR — don't let it drift from what
-actually got built.
+**Each phase describes the code at that time.** Later work changed some of
+it. For the code as it is now, see [`DESIGN.md`](DESIGN.md) and
+[`THREAT_MODEL.md`](THREAT_MODEL.md). The largest differences are:
 
-Design rationale for each decision lives in the project's private planning
-notes and, once Phase 0 lands, in `docs/DESIGN.md` and
-`docs/THREAT_MODEL.md`. This file tracks *what to build next*, not *why*.
+| A phase says | Now |
+|---|---|
+| Object IDs change with each scan (4, 7, 15) | They are stable, since 0.4.0 |
+| The title and the track number come from the filename, and are not cached (8, 12, 15) | They come from the tags, else from the filename, and are cached |
+| The filename is parsed on every Browse (12) | Only during a scan |
+| An artist comes from the `ARTIST` tag (14) | From `ALBUMARTIST` first, and guests do not count, since 0.3.2 |
+| The ID of an artist holds the text of the tag (14) | It holds only ASCII, with `%XX` for the rest, since 0.3.0 |
+| A scan starts on a timer (7) | Also on `SIGHUP`, since 0.4.0 |
+| `Search` gets a fault (5) | It works, since 0.5.0 |
+| There are four fuzz targets (6, 9, 10) | Five, with `search_criteria` |
+
+"The spec" and "the private planning notes" are a file that is not in this
+repository.
 
 ---
 
@@ -1241,7 +1248,7 @@ against an independent real tool. Met, verified above.
 
 ---
 
-## After v0.4.1: `Search`
+## `Search` (0.5.0)
 
 - [x] The `Search` action, because a real client (`dlna-ctl`) needs it. To
       find one song without it, a client must open each album, about 50 s
@@ -1257,12 +1264,22 @@ against an independent real tool. Met, verified above.
 - [x] A class is compared with the class that `Browse` sends. An album is an
       `object.container.storageFolder` there, so a search for
       `object.container.album` finds nothing.
+- [x] A reply has at most 1,000 entries, after 0.5.0. Without that, one
+      small request made the server hold a reply with the whole library.
+
+---
 
 ## After MVP
 
-Not phased yet — pick these up only as real need shows up, per the
-project's non-goals: client-specific quirk handling, real "Various
-Artists" compilation bucketing, inotify-based instant
-rescan, a limit on connections and on slow clients (see
-`docs/THREAT_MODEL.md`), and a faster `Browse`. Every request groups the whole library
-again, about 45 ms for 11,000 songs.
+Not phased yet. Pick these up only when a real need shows up:
+
+- Special handling for a client that needs it.
+- A real "Various Artists" group for compilations.
+- A scan as soon as a file changes, with inotify.
+- A limit on connections and on slow clients (see
+  [`THREAT_MODEL.md`](THREAT_MODEL.md)).
+- A faster `Browse`. Every request groups the whole library again, about
+  45 ms for 11,000 songs.
+- The class `object.container.album.musicAlbum` for albums, so that a search
+  by the standard class finds them. Real clients depend on the class that
+  albums have now, so test this with them first.

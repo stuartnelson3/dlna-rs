@@ -1,6 +1,6 @@
 # dlna-rs
 
-A DLNA/UPnP music server in Rust. It scans a media directory, reads tags with `lofty`, and serves the library over SOAP and HTTP. See `SPEC.md` and `docs/DESIGN.md` for the design.
+A DLNA/UPnP music server in Rust. It scans a media directory, reads tags with `lofty`, and serves the library over SOAP and HTTP. See `docs/DESIGN.md` for the design as it is now, and `docs/PLAN.md` for the history. `SPEC.md` is the first brief. It is local and not in git.
 
 ## Rules
 
@@ -15,9 +15,14 @@ A DLNA/UPnP music server in Rust. It scans a media directory, reads tags with `l
 - Do not add dependencies without asking. `deny.toml` limits licenses and sources.
 - Call out edge cases and assumptions. Do not choose silently. Tags, Unicode and shared index state matter most here.
 - Keep every `ObjectID` pure ASCII. The real client, PlayFi, changes non-ASCII text in an id.
-- Add a field to the tag cache only with a schema bump. Old entries must be read again.
+- Bump the schema of the tag cache when you add a field, or when a field gets another value for the same file. Old entries must be read again.
 - Use the `simple-made-easy` skill when you design, write, refactor or review code.
 - Use the `simple-english` skill for prose that a person will read: comments, commit messages, PR bodies, docs and chat replies.
+
+## Documents
+
+- `docs/DESIGN.md` and `README.md` describe only the present. Change them in the same commit as the behaviour. Do not add "Phase N changed this" to them.
+- Update `docs/THREAT_MODEL.md` in the same commit as the behaviour it describes.
 
 ## Commits
 

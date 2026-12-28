@@ -2,6 +2,8 @@
 friendly_name = "example-music"
 port = 8200
 interface = "eth0"
+# "auto" makes a new UUID at each start, so clients see a new server after
+# each restart. A fixed one, from `uuidgen`, prevents that.
 uuid = "auto"
 
 [media]
@@ -15,6 +17,7 @@ exclude_patterns = ["*.tmp", ".*"]
 notify_interval = "15m"
 
 [library]
+# There is also "all_songs", one long list.
 views = ["folders", "albums", "artists", "recently_added_songs", "recently_added_albums"]
 
 [library.recently_added]

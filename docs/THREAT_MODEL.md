@@ -1,7 +1,7 @@
 # Threat model
 
-This is a living document. Update it in the same PR that changes the
-security-relevant behavior it describes.
+Update this document in the same commit that changes the security-relevant
+behavior it describes.
 
 ## Trust boundary
 
@@ -16,7 +16,7 @@ one either and inventing one wouldn't fit the protocol clients actually
 speak. LAN-only exposure **is** the security boundary. Don't port-forward
 this.
 
-## The three attacker-reachable code paths that matter most
+## The attacker-reachable code paths that matter most
 
 These get the most test and fuzz investment, because they're the ones a
 LAN attacker can actually hit.
@@ -52,11 +52,11 @@ LAN attacker can actually hit.
    the file size it's checked against — 121M executions in a 120s local
    run (Phase 9), no crashes.
 3. **SSDP datagram parsing and SOAP body parsing**, including the
-   object-ID namespace that routes a Browse request to a `ContentSource`.
-   Both are reachable from any device on the LAN. Buffer sizes are bounded
-   explicitly (a SOAP body over a few KB gets rejected before parsing —
-   real ContentDirectory requests are tiny), neither parser panics on
-   malformed input, and both get dedicated `cargo-fuzz` targets. An
+   object-ID namespace that routes a Browse request to a `ContentSource`,
+   and the criteria of a `Search`. All are reachable from any device on the LAN. Buffer sizes are bounded
+   explicitly (a SOAP body over 8 KB gets rejected before parsing — real
+   ContentDirectory requests are tiny), no parser panics on malformed
+   input, and each has its own `cargo-fuzz` target. An
    `ObjectID` that doesn't match any `ContentSource`'s prefix fails closed
    (not-found), never a panic or an out-of-bounds index.
 
@@ -97,8 +97,7 @@ LAN attacker can actually hit.
    an unrecognized prefix or a recognized prefix paired with an ID its
    mount doesn't know. An individual source like `FolderMirror` or
    `MusicLibraryView` never sees a prefix at all; only
-   `CompositeContentSource` adds and strips them, exactly as this
-   document originally called for. Verified by hand against a real
+   `CompositeContentSource` adds and strips them. Verified by hand against a real
    running instance: an unknown prefix (`"bogus$0"`) and a known prefix
    with an unknown ID (`"albums$99999"`) both returned fault 701, and a
    real Browse round-trip through a live mount returned real content
@@ -128,7 +127,8 @@ LAN attacker can actually hit.
   confirmed empirically (Phase 2) that binding it and joining the
   multicast group need no elevated privilege on Linux for an ordinary
   user process.
-- `#![forbid(unsafe_code)]` at the crate root (`src/main.rs`). Dependencies
+- `#![forbid(unsafe_code)]` in both crate roots (`src/lib.rs` and
+  `src/main.rs`). Dependencies
   are audited separately, not held to the same bar — a `cargo geiger` pass
   is a periodic check on what unsafe exists in the dependency tree, not a
   hard CI gate (too noisy to gate on).
@@ -155,36 +155,30 @@ LAN attacker can actually hit.
 
 A malicious *file* on disk, used as an attack vector against the server
 process itself, is not in the threat model. There's no transcoding in the
-reference implementation. Real tag reading (ID3, Vorbis comments) and
-embedded cover art landed in Phase 12, using `lofty`, not the
-`symphonia` this document originally named. See `docs/PLAN.md`'s
-Phase 12 section for the comparison that changed it. Tag reading parses
+reference implementation. Tags (ID3, Vorbis comments) and embedded cover
+art are read with `lofty`. Tag reading parses
 only files the operator already placed under a configured media
 directory: config-provenance input, the same category the Phase 7
-rescan timer's own re-walk already covers, not anything reachable from
+rescan's own re-walk already covers, not anything reachable from
 the network. Every `lofty` call in `metadata::tags` is wrapped in error
 handling that logs a parse failure and returns empty fields rather than
 propagating it, so a single malformed tag block can't abort a whole
 scan. Someone with write access to the configured media directory
 already has more direct ways to cause harm than a crafted tag block, so
 that access level itself stays out of scope, same as it always has.
-Albums/Artists grouping used pure folder-structure heuristics through
-Phase 13, to avoid two disagreeing grouping mechanisms (see
-`docs/PLAN.md` Phase 8) — which is why adding tag reading in Phase 12
-didn't need to touch grouping at all. Phase 14 lifts that restriction,
-but reads only the same already-scanned, already-defensively-handled
-tag fields: a malformed or adversarial tag value can make a track's
+Albums/Artists grouping reads only the same already-scanned,
+already-defensively-handled tag fields: a malformed or adversarial tag value can make a track's
 album/artist grouping wrong (it lands in the wrong bucket, or its own
 folder-based bucket, rather than the intended one), never crash the
 server or reach outside the config-provenance category tag reading
 already established. The server's attacker-reachable parsing surface
-stays deliberately narrow: network input only, the three paths above.
+stays deliberately narrow: network input only, the paths above.
 Neither tag reading nor tag-based grouping widens it, since neither
 touches network input.
 
 One real gap did surface here, though — found by querying a real
-deployed instance, not by fuzzing: Phase 14's synthetic tag-derived
-artist IDs are built from raw tag text, and `core::didl::render_one`
+deployed instance, not by fuzzing: the synthetic IDs of artists from
+tags were built from raw tag text, and `core::didl::render_one`
 wrote that text into an XML attribute (`id`/`parentID`) without
 escaping, unlike every other field rendered there. An artist tag
 containing `&` (a real, ordinary tag value — "Art Blakey & The Jazz
@@ -195,7 +189,8 @@ well-formed SOAP envelope around a malformed inner document — but a
 real, client-visible failure from ordinary config-provenance data.
 Fixed by escaping every `id`/`parentID` the same way `title` already
 was; confirmed against a real running instance that the fix produces
-parseable output for the exact value that broke it.
+parseable output for the exact value that broke it. The IDs now also hold
+only ASCII letters, digits, `-`, `.`, `_`, `%` and the `:` of their prefix.
 
 Phase 13's external-cover-art-file lookup (`metadata::cover_files`)
 reads the same config-provenance category as tag reading: image files
@@ -228,8 +223,8 @@ for artist/album/genre, on the same config-provenance file, with the
 same error handling — a file `lofty` can't parse yields `None` for all
 five, never a panic.
 
-The Phase 7 rescan timer doesn't change this. It re-walks the *configured*
-media directories on a schedule — config-provenance paths the operator
+A rescan doesn't change this. It re-walks the *configured* media
+directories, on a timer or on `SIGHUP`, which only the same user or root
+can send — config-provenance paths the operator
 chose, not anything derived from network input — using the same scanner
-code path as the initial scan. No new attacker-reachable surface, per the
-spec's own reasoning for choosing a timer over inotify.
+code path as the initial scan. No new attacker-reachable surface.
