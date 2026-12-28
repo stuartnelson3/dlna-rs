@@ -24,6 +24,7 @@
 //! out of the Artists view exactly as before — still visible under
 //! Folders and Albums, so nothing is hidden, only ungrouped.
 
+use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, SystemTime};
 
@@ -373,7 +374,7 @@ impl MusicLibraryView {
             .iter()
             .filter_map(|id| self.album_container(snapshot, id))
             .collect();
-        containers.sort_by(|a, b| a.title.cmp(&b.title));
+        containers.sort_by(by_title);
         containers.into_iter().map(Entry::Container).collect()
     }
 
@@ -447,7 +448,7 @@ impl MusicLibraryView {
                 container
             })
             .collect();
-        albums.sort_by(|a, b| a.title.cmp(&b.title));
+        albums.sort_by(by_title);
         Some(albums.into_iter().map(Entry::Container).collect())
     }
 
@@ -483,7 +484,9 @@ impl MusicLibraryView {
             })
             .filter(|(_, newest)| is_recent_enough(*newest, cutoff))
             .collect();
-        dated.sort_by_key(|(_, newest)| std::cmp::Reverse(*newest));
+        dated.sort_by(|(a, a_newest), (b, b_newest)| {
+            b_newest.cmp(a_newest).then_with(|| by_title(a, b))
+        });
         dated.truncate(count as usize);
         dated
             .into_iter()
@@ -748,13 +751,23 @@ fn percent_encode(text: &str) -> String {
     out
 }
 
+/// By title, and then by id. Albums and artists come out of a `HashMap`, in
+/// another order each time, so a sort by title alone would leave equal
+/// titles in a random order.
+fn by_title(a: &Container, b: &Container) -> Ordering {
+    a.title
+        .cmp(&b.title)
+        .then_with(|| a.id.as_str().cmp(b.id.as_str()))
+}
+
 /// Sorts artists the way a record shelf does: case-insensitively, with a
 /// leading "The " ignored, so "The Beatles" sits among the "B"s instead
 /// of in one long run of "The ..." artists. Only the sort position
-/// changes; the displayed title is untouched. Ties fall back to the
-/// exact title so the order is deterministic.
+/// changes; the displayed title is untouched. Ties fall back to
+/// `by_title`.
 fn sort_artists(artists: &mut [Container]) {
-    artists.sort_by_cached_key(|c| (artist_sort_key(&c.title), c.title.clone()));
+    artists.sort_by(by_title);
+    artists.sort_by_cached_key(|c| artist_sort_key(&c.title));
 }
 
 fn artist_sort_key(title: &str) -> String {
@@ -1013,6 +1026,45 @@ mod tests {
                 ..Default::default()
             },
         );
+    }
+
+    /// A client reads a long list page by page, with one request for each. If
+    /// equal entries change places between two requests, it gets one of them
+    /// twice and another one never.
+    #[test]
+    fn equal_titles_and_dates_have_the_same_order_in_every_request() {
+        let mut builder = IndexBuilder::new();
+        for n in 0..12 {
+            // An artist with a tag, and folders with one name as artists.
+            for (shelf, artist) in [("Tagged", Some("Artist")), ("Untagged", None)] {
+                let parent = builder.add_container(&ObjectId::root(), format!("{shelf} {n}"));
+                let parent = builder.add_container(&parent, "Same Name".to_string());
+                let album = builder.add_container(&parent, format!("Folder {n}"));
+                let path = format!("/m/{shelf}/{n}.flac");
+                let title = Some("Greatest Hits");
+                tagged_item(&mut builder, &album, "Song", &path, artist, title);
+            }
+        }
+        let index = SharedIndex::new(builder.build());
+        let recent = Mode::RecentlyAddedAlbums {
+            count: 10,
+            max_age_days: 0,
+        };
+        for (mode, count) in [(Mode::Albums, 24), (Mode::Artists, 13), (recent, 10)] {
+            let view = MusicLibraryView::new(index.clone(), mode);
+            let first = view.children(&ObjectId::root()).unwrap();
+            assert_eq!(first.len(), count);
+            for _ in 0..5 {
+                assert_eq!(view.children(&ObjectId::root()).unwrap(), first);
+            }
+        }
+        let view = MusicLibraryView::new(index, Mode::Artists);
+        let artist = synthetic_artist_id("artist");
+        let first = view.children(&artist).unwrap();
+        assert_eq!(first.len(), 12);
+        for _ in 0..5 {
+            assert_eq!(view.children(&artist).unwrap(), first);
+        }
     }
 
     /// The artist of each album in every view that lists albums, and in
