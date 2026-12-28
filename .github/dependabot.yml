@@ -14,3 +14,7 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    ignore:
+      # The tag is the Rust version of the MSRV job. It must match
+      # rust-version in Cargo.toml, so it changes by hand.
+      - dependency-name: "dtolnay/rust-toolchain"
