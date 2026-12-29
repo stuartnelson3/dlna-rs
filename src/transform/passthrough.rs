@@ -14,6 +14,11 @@ use tokio_util::io::ReaderStream;
 
 use crate::core::byte_source::{ByteRange, ByteSource, ByteStream};
 
+/// How much to read from the file at a time. Each read costs a trip to
+/// another thread. In a test, a whole file took about a fifth of the
+/// processor time that it took with the 4 KB of `ReaderStream`.
+const PIECE: usize = 64 * 1024;
+
 pub struct PassthroughSource;
 
 impl ByteSource for PassthroughSource {
@@ -29,10 +34,10 @@ impl ByteSource for PassthroughSource {
         Box::pin(async move {
             let mut file = tokio::fs::File::open(path).await?;
             let stream: ByteStream = match range {
-                None => Box::pin(ReaderStream::new(file)),
+                None => Box::pin(ReaderStream::with_capacity(file, PIECE)),
                 Some(range) => {
                     file.seek(io::SeekFrom::Start(range.start)).await?;
-                    Box::pin(ReaderStream::new(file.take(range.len())))
+                    Box::pin(ReaderStream::with_capacity(file.take(range.len()), PIECE))
                 }
             };
             Ok(stream)
@@ -78,6 +83,23 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(collect(stream).await, b"2345");
+    }
+
+    #[tokio::test]
+    async fn a_file_comes_in_large_pieces() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("track.bin");
+        std::fs::write(&path, vec![7; 3 * PIECE]).unwrap();
+
+        let range = ByteRange {
+            start: 10,
+            end: 2 * PIECE as u64,
+        };
+        for range in [None, Some(range)] {
+            let mut stream = PassthroughSource.read(&path, range).await.unwrap();
+            let first = std::future::poll_fn(|cx| Pin::as_mut(&mut stream).poll_next(cx)).await;
+            assert_eq!(first.unwrap().unwrap().len(), PIECE);
+        }
     }
 
     #[tokio::test]
